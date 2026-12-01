@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef } from "react";
+import { Avatar, AvatarFallback, AvatarImage } from "@radix-ui/react-avatar";
 import {
   Search,
   ScrollText,
@@ -123,6 +124,33 @@ function getInitials(name: string): string {
   if (parts.length === 0) return "?";
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function ActivityUserAvatar({
+  name,
+  avatarUrl,
+  sizeClass = "h-9 w-9",
+}: {
+  name: string;
+  avatarUrl?: string | null;
+  sizeClass?: string;
+}) {
+  return (
+    <Avatar
+      aria-hidden="true"
+      className={cn(
+        "rounded-full bg-blue-50 dark:bg-blue-950/60 border border-blue-200/70 dark:border-blue-800/60 flex items-center justify-center text-xs font-semibold text-blue-700 dark:text-blue-300 flex-shrink-0 overflow-hidden",
+        sizeClass,
+      )}
+    >
+      <AvatarImage
+        src={avatarUrl?.trim() || undefined}
+        alt=""
+        className="h-full w-full object-cover"
+      />
+      <AvatarFallback>{getInitials(name)}</AvatarFallback>
+    </Avatar>
+  );
 }
 
 export function ActivityLogsSkeleton() {
@@ -459,9 +487,10 @@ export default function ActivityLogsPage() {
                       >
                         <td className="px-4 py-3.5 align-top whitespace-nowrap">
                           <div className="flex items-center gap-3">
-                            <div className="h-9 w-9 rounded-full bg-blue-50 dark:bg-blue-950/60 border border-blue-200/70 dark:border-blue-800/60 flex items-center justify-center text-xs font-semibold text-blue-700 dark:text-blue-300 flex-shrink-0">
-                              {getInitials(log.userName)}
-                            </div>
+                            <ActivityUserAvatar
+                              name={log.userName}
+                              avatarUrl={log.user?.avatarUrl}
+                            />
                             <div>
                               <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {log.userName}
@@ -533,9 +562,11 @@ export default function ActivityLogsPage() {
                   <div key={log.id} className="p-4 space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2.5">
-                        <div className="h-8 w-8 rounded-full bg-blue-50 dark:bg-blue-950/60 border border-blue-200/70 dark:border-blue-800/60 flex items-center justify-center text-xs font-semibold text-blue-700 dark:text-blue-300 flex-shrink-0">
-                          {getInitials(log.userName)}
-                        </div>
+                        <ActivityUserAvatar
+                          name={log.userName}
+                          avatarUrl={log.user?.avatarUrl}
+                          sizeClass="h-8 w-8"
+                        />
                         <div>
                           <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
                             {log.userName}

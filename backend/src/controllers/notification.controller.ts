@@ -58,6 +58,8 @@ export class NotificationController {
    */
   static stream(req: AuthRequest, res: Response) {
     const userId = req.user!.id;
+    const connectedAt = new Date();
+    const deliveredIds = new Set<string>();
 
     // Set SSE headers
     res.setHeader("Content-Type", "text/event-stream");
@@ -81,9 +83,34 @@ export class NotificationController {
       }
     }, 30_000);
 
+    // SSE connections may be handled by a different process or serverless
+    // instance than the one creating a notification. Check persisted records
+    // while connected so delivery does not depend on the in-memory registry.
+    let checking = false;
+    const notificationPoll = setInterval(async () => {
+      if (checking || res.writableEnded || res.destroyed) return;
+      checking = true;
+      try {
+        const { data } = await NotificationService.getNotificationsSince(
+          userId,
+          connectedAt,
+        );
+        for (const notification of data) {
+          if (deliveredIds.has(notification.id)) continue;
+          deliveredIds.add(notification.id);
+          res.write(`data: ${JSON.stringify(notification)}\n\n`);
+        }
+      } catch {
+        // The stream remains open; the next interval retries the database read.
+      } finally {
+        checking = false;
+      }
+    }, 2_000);
+
     // Cleanup on client disconnect
-    req.on("close", () => {
+    res.on("close", () => {
       clearInterval(keepalive);
+      clearInterval(notificationPoll);
       cleanup();
     });
   }

@@ -7,12 +7,22 @@ import "../domain/app_notification.dart";
 // Real-time unread count notifier
 class UnreadCountNotifier extends AutoDisposeAsyncNotifier<int> {
   Timer? _timer;
+  StreamSubscription<AppNotification>? _streamSubscription;
+  final Set<String> _receivedIds = {};
 
   @override
   FutureOr<int> build() {
     final service = ref.watch(notificationServiceProvider);
 
-    // Poll for updates every 10 seconds to reduce network load
+    _streamSubscription = service.watchNotifications().listen((notification) {
+      if (!_receivedIds.add(notification.id)) return;
+      if (!notification.isRead) {
+        state.whenData((count) => state = AsyncData(count + 1));
+      }
+      ref.invalidate(notificationsListProvider);
+    });
+
+    // Keep a low-frequency recovery check alongside the live stream.
     _timer = Timer.periodic(const Duration(seconds: 30), (_) async {
       try {
         final count = await service.getUnreadCount();
@@ -22,6 +32,7 @@ class UnreadCountNotifier extends AutoDisposeAsyncNotifier<int> {
 
     ref.onDispose(() {
       _timer?.cancel();
+      _streamSubscription?.cancel();
     });
 
     return service.getUnreadCount();
@@ -62,7 +73,7 @@ class NotificationsListNotifier
   FutureOr<List<AppNotification>> build() {
     final service = ref.watch(notificationServiceProvider);
 
-    // Poll for updates every 12 seconds
+    // Recovery check in case the live stream is temporarily unavailable.
     _timer = Timer.periodic(const Duration(seconds: 45), (_) async {
       try {
         final result = await service.getNotifications(page: 1, limit: 50);

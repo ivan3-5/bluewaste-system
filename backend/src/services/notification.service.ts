@@ -49,6 +49,20 @@ export function registerSSEClient(userId: string, res: Response): () => void {
 }
 
 export class NotificationService {
+  static async getNotificationsSince(userId: string, since: Date) {
+    const data = await prisma.notification.findMany({
+      where: { userId, createdAt: { gte: since } },
+      include: {
+        report: {
+          select: { id: true, title: true, status: true, isSpam: true },
+        },
+      },
+      orderBy: { createdAt: "asc" },
+      take: 100,
+    });
+    return { data };
+  }
+
   static async create(data: {
     userId: string;
     title: string;

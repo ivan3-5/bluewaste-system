@@ -9,6 +9,7 @@ import {
   useCallback,
   ReactNode,
 } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Notification } from "@/types";
 import { readWebSession } from "@/lib/web-session";
 
@@ -131,11 +132,13 @@ function InternalPoller({
 }: {
   onNotifications: (n: Notification[]) => void;
 }) {
+  const queryClient = useQueryClient();
   const onNotificationsRef = useRef(onNotifications);
   onNotificationsRef.current = onNotifications;
 
   useEffect(() => {
     let active = true;
+    let streamController: AbortController | null = null;
 
     const poll = async () => {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") {
@@ -159,8 +162,67 @@ function InternalPoller({
       }
     };
 
-    poll(); // immediate first run
-    const interval = setInterval(poll, 20000); // Poll every 20s when tab is active
+    const connect = async () => {
+      await poll(); // Seed history before live events can arrive.
+      while (active) {
+        const session = readWebSession();
+        if (!session) {
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+          continue;
+        }
+
+        streamController = new AbortController();
+        try {
+          const { default: api } = await import("@/lib/api");
+          const baseURL = api.defaults.baseURL || "/api";
+          const response = await fetch(`${baseURL}/notifications/stream`, {
+            headers: { Authorization: `Bearer ${session.token}` },
+            cache: "no-store",
+            signal: streamController.signal,
+          });
+          if (!response.ok || !response.body) {
+            throw new Error(`Notification stream returned ${response.status}`);
+          }
+
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          while (active) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const events = buffer.split(/\r?\n\r?\n/);
+            buffer = events.pop() ?? "";
+            for (const event of events) {
+              const payload = event
+                .split(/\r?\n/)
+                .find((line) => line.startsWith("data: "))
+                ?.slice(6);
+              if (!payload) continue;
+              try {
+                onNotificationsRef.current([JSON.parse(payload) as Notification]);
+                void queryClient.invalidateQueries({ queryKey: ["notifications"] });
+              } catch {
+                // Ignore malformed events and keep the stream alive.
+              }
+            }
+          }
+        } catch {
+          if (!active) break;
+          // Refresh an expired web token through the existing API interceptor.
+          try {
+            const { default: api } = await import("@/lib/api");
+            await api.get("/notifications/unread-count");
+          } catch {
+            // The session may have ended; retry after the backoff below.
+          }
+        }
+        if (active) await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+    };
+
+    void connect();
+    const interval = setInterval(poll, 60000); // Recovery check for interrupted streams.
 
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
@@ -171,10 +233,11 @@ function InternalPoller({
 
     return () => {
       active = false;
+      streamController?.abort();
       clearInterval(interval);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, []);
+  }, [queryClient]);
 
   return null;
 }
