@@ -8,6 +8,9 @@ import {
   updateProfileSchema,
   verifyEmailSchema,
   resendVerificationSchema,
+  changePasswordSchema,
+  forgotPasswordSchema,
+  resetPasswordSchema,
 } from "../validators/auth.validator";
 import { authLimiter } from "../middleware/rateLimiter";
 
@@ -22,6 +25,8 @@ router.post(
 router.post("/login", authLimiter, validate(loginSchema), (req, res) => AuthController.login(req, res));
 router.post("/verify-email", authLimiter, validate(verifyEmailSchema), (req, res) => AuthController.verifyEmail(req, res));
 router.post("/resend-verification", authLimiter, validate(resendVerificationSchema), AuthController.resendVerification);
+router.post("/forgot-password", authLimiter, validate(forgotPasswordSchema), AuthController.forgotPassword);
+router.post("/reset-password", authLimiter, validate(resetPasswordSchema), AuthController.resetPassword);
 
 // Refresh: read HttpOnly cookie, return new access token
 router.post("/refresh", AuthController.refresh);
@@ -37,6 +42,12 @@ router.post("/web/activity", authenticate, AuthController.webActivity);
 router.post("/web/logout", AuthController.logoutWeb);
 
 router.get("/me", authenticate, AuthController.getProfile);
+router.post(
+  "/change-password",
+  authenticate,
+  validate(changePasswordSchema),
+  AuthController.changePassword,
+);
 router.put(
   "/profile",
   authenticate,

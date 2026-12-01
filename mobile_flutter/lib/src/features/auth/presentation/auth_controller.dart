@@ -141,6 +141,19 @@ class AuthController extends StateNotifier<AuthState> {
     return _authService.resendVerification(email: email);
   }
 
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    if (!state.isAuthenticated) return;
+    final updated = await _authService.changePassword(
+      currentPassword: currentPassword,
+      newPassword: newPassword,
+    );
+    await _storage.writeSession(token: state.token!, user: updated.toJson());
+    state = state.copyWith(user: updated, clearError: true);
+  }
+
   Future<void> refreshProfile() async {
     if (!state.isAuthenticated) {
       return;

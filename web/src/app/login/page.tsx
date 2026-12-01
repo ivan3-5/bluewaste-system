@@ -71,8 +71,9 @@ export default function LoginPage() {
   }, [isLoading]);
 
   useEffect(() => {
-    if (role) router.replace(accountHome(role));
-  }, [role, router]);
+    if (user?.mustChangePassword) router.replace("/change-password");
+    else if (role) router.replace(accountHome(role));
+  }, [role, router, user?.mustChangePassword]);
 
   const onSubmit = async (data: LoginForm) => {
     try {
@@ -324,6 +325,10 @@ export default function LoginPage() {
                       {errors.password.message}
                     </p>
                   )}
+                </div>
+
+                <div className="-mt-2 flex justify-end">
+                  <Link href="/forgot-password" className="text-sm font-semibold text-primary underline-offset-2 hover:underline">Forgot password?</Link>
                 </div>
 
                 <Button

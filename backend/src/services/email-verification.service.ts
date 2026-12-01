@@ -1,6 +1,7 @@
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import prisma from "../config/database";
 import { env } from "../config/env";
+import { EmailService } from "./email.service";
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const RESEND_COOLDOWN_MS = 60 * 1000;
@@ -25,55 +26,17 @@ function hashOtp(userId: string, code: string) {
 }
 
 async function sendViaBrevo(email: string, firstName: string, code: string) {
-  if (!env.BREVO_API_KEY || !env.BREVO_SENDER_EMAIL) {
-    throw new EmailVerificationError(
-      "Email verification is unavailable. Contact the administrator.",
-      503,
-      "EMAIL_PROVIDER_NOT_CONFIGURED",
-    );
-  }
-
-  let response: Response;
   try {
-    response = await fetch("https://api.brevo.com/v3/smtp/email", {
-      method: "POST",
-      headers: {
-        accept: "application/json",
-        "api-key": env.BREVO_API_KEY,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        sender: { email: env.BREVO_SENDER_EMAIL, name: env.BREVO_SENDER_NAME },
-        to: [{ email, name: firstName }],
-        subject: "Verify your BlueWaste email",
-        textContent: `Your BlueWaste verification code is ${code}. It expires in 10 minutes. If you did not create this account, you can ignore this email.`,
-        htmlContent: `<main style="font-family:Arial,sans-serif;color:#0f172a"><h2>Verify your BlueWaste email</h2><p>Hello ${escapeHtml(firstName)},</p><p>Enter this code in BlueWaste to verify your email address:</p><p style="font-size:32px;font-weight:700;letter-spacing:8px">${code}</p><p>This code expires in 10 minutes. If you did not create this account, you can ignore this email.</p></main>`,
-      }),
-      signal: AbortSignal.timeout(12_000),
-    });
-  } catch {
+    await EmailService.sendVerificationCode(email, firstName, code);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Email delivery failed.";
+    const isConfigured = message.includes("not configured");
     throw new EmailVerificationError(
-      "Email delivery is temporarily unavailable. Please try again shortly.",
+      message,
       503,
-      "EMAIL_DELIVERY_FAILED",
+      isConfigured ? "EMAIL_PROVIDER_NOT_CONFIGURED" : "EMAIL_DELIVERY_FAILED",
     );
   }
-
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    console.error("Brevo email delivery failed", response.status, detail.slice(0, 500));
-    throw new EmailVerificationError(
-      "We could not send the verification email. Please try again shortly.",
-      503,
-      "EMAIL_DELIVERY_FAILED",
-    );
-  }
-}
-
-function escapeHtml(value: string) {
-  return value.replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  })[character]!);
 }
 
 export class EmailVerificationService {
@@ -151,6 +114,7 @@ export class EmailVerificationService {
         address: true,
         isActive: true,
         emailVerified: true,
+        mustChangePassword: true,
         createdAt: true,
       },
     });

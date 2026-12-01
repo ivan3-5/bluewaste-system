@@ -92,6 +92,7 @@ export class AuthService {
         phone: user.phone,
         avatarUrl: user.avatarUrl,
         address: user.address,
+        mustChangePassword: user.mustChangePassword,
         createdAt: user.createdAt,
       },
       ...(web ? await createWebSession(user.id) : {
@@ -114,6 +115,38 @@ export class AuthService {
 
   static async resendVerification(email: string) {
     return EmailVerificationService.resend(email);
+  }
+
+  static async changePassword(userId: string, currentPassword: string, newPassword: string) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, password: true, isActive: true, emailVerified: true },
+    });
+    if (!user || !user.isActive || !user.emailVerified ||
+      !(await comparePassword(currentPassword, user.password))) {
+      throw new Error("Current password is incorrect.");
+    }
+    if (currentPassword === newPassword) {
+      throw new Error("Choose a password different from your temporary password.");
+    }
+
+    const hashedPassword = await hashPassword(newPassword);
+    return prisma.user.update({
+      where: { id: userId },
+      data: { password: hashedPassword, mustChangePassword: false },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        role: true,
+        phone: true,
+        avatarUrl: true,
+        address: true,
+        mustChangePassword: true,
+        createdAt: true,
+      },
+    });
   }
 
   static async refreshAccessToken(refreshToken: string) {
@@ -152,6 +185,7 @@ export class AuthService {
         phone: true,
         avatarUrl: true,
         address: true,
+        mustChangePassword: true,
         createdAt: true,
         updatedAt: true,
       },

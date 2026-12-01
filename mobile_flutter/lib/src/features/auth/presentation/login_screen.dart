@@ -8,6 +8,7 @@ import "../../../core/theme/app_spacing.dart";
 import "auth_controller.dart";
 import "register_screen.dart";
 import "email_verification_screen.dart";
+import "forgot_password_screen.dart";
 import "widgets/auth_components.dart";
 
 class LoginScreen extends ConsumerStatefulWidget {
@@ -408,20 +409,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                   Align(
                                     alignment: Alignment.centerRight,
                                     child: TextButton(
-                                      onPressed: () {
-                                        ScaffoldMessenger.of(context)
-                                            .showSnackBar(
-                                          SnackBar(
-                                            content: const Text(
-                                              "Password reset instructions will be sent to your registered email.",
-                                            ),
-                                            behavior:
-                                                SnackBarBehavior.floating,
-                                            backgroundColor:
-                                                AppColors.foreground,
-                                            shape: RoundedRectangleBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(12),
+                                      onPressed: _isSubmitting ? null : () {
+                                        Navigator.of(context).push(
+                                          MaterialPageRoute<void>(
+                                            builder: (_) => ForgotPasswordScreen(
+                                              initialEmail: _emailController.text.trim(),
                                             ),
                                           ),
                                         );

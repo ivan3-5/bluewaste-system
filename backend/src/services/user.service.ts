@@ -2,6 +2,8 @@ import prisma from "../config/database";
 import { Role, Prisma } from "@prisma/client";
 import { getPaginationParams, buildPaginatedResponse } from "../utils/pagination";
 import { hashPassword } from "../utils/password";
+import { randomBytes } from "node:crypto";
+import { EmailService } from "./email.service";
 import { QueryFilters } from "../utils/http";
 import type { UserReportHistoryQuery, UserScheduleHistoryQuery } from "../validators/user.validator";
 
@@ -161,16 +163,15 @@ export class UserService {
 
   static async createUser(data: {
     email?: string;
-    password?: string;
     firstName?: string;
     lastName?: string;
     role?: string;
     phone?: string;
     address?: string;
   }) {
-    const { email, password, firstName, lastName, role, phone, address } = data;
+    const { email, firstName, lastName, role, phone, address } = data;
 
-    if (!email || !password || !firstName || !lastName || !role) {
+    if (!email || !firstName || !lastName || !role) {
       throw new Error("Missing required fields");
     }
 
@@ -178,14 +179,16 @@ export class UserService {
       throw new Error("Invalid role");
     }
 
-    const existing = await prisma.user.findUnique({ where: { email } });
+    const existing = await prisma.user.findFirst({
+      where: { email: { equals: email, mode: "insensitive" } },
+    });
     if (existing) {
       throw new Error("Email already registered");
     }
 
-    const hashedPassword = await hashPassword(password);
-
-    return prisma.user.create({
+    const temporaryPassword = randomBytes(24).toString("base64url");
+    const hashedPassword = await hashPassword(temporaryPassword);
+    const user = await prisma.user.create({
       data: {
         email,
         password: hashedPassword,
@@ -194,6 +197,8 @@ export class UserService {
         role: role as Role,
         phone: phone || null,
         address: address || "",
+        emailVerified: true,
+        mustChangePassword: true,
       },
       select: {
         id: true,
@@ -209,6 +214,14 @@ export class UserService {
         _count: { select: { reports: true, assignedReports: true } },
       },
     });
+    try {
+      await EmailService.sendAccountCredentials(email, firstName, role, temporaryPassword);
+    } catch (error) {
+      // Do not leave an account active when its temporary credential was not delivered.
+      await prisma.user.delete({ where: { id: user.id } }).catch(() => undefined);
+      throw error;
+    }
+    return user;
   }
 
   static async updateUser(

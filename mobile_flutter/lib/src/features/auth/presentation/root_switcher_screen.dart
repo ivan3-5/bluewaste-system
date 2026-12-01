@@ -8,6 +8,7 @@ import "../../dashboard/presentation/worker_shell_screen.dart";
 import "onboarding_screen.dart";
 import "login_screen.dart";
 import "auth_controller.dart";
+import "change_password_screen.dart";
 
 class RootSwitcherScreen extends ConsumerStatefulWidget {
   const RootSwitcherScreen({super.key});
@@ -113,6 +114,10 @@ class _RootSwitcherScreenState extends ConsumerState<RootSwitcherScreen> {
         return OnboardingScreen(onGetStarted: _completeOnboarding);
       }
       return const LoginScreen();
+    }
+
+    if (authState.user?.mustChangePassword ?? false) {
+      return const ChangePasswordScreen();
     }
 
     if (authState.user?.isWorker ?? false) {

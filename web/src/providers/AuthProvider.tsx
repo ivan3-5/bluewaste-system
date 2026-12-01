@@ -8,6 +8,7 @@ import {
   useRef,
   useCallback,
 } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { authApi, endWebSession, getCurrentWebSession } from "@/lib/api";
 import { useWebSessionActivity } from "@/hooks/useWebSessionActivity";
@@ -29,6 +30,7 @@ interface AuthContextType {
   register: (data: RegisterData) => Promise<void>;
   verifyEmail: (email: string, code: string) => Promise<void>;
   resendVerification: (email: string) => Promise<void>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   logout: () => void;
   updateUser: (updatedUser: Partial<User>) => void;
   /** True for both LGU_ADMIN and FIELD_WORKER — general admin dashboard access */
@@ -51,6 +53,8 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   useDemoMode();
   const queryClient = useQueryClient();
+  const router = useRouter();
+  const pathname = usePathname();
   const activeSessionId = useRef<string>();
   const [session, setSession] = useState<WebSession | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -58,6 +62,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const token = session?.token ?? null;
 
   useWebSessionActivity(session?.sessionId, session?.idleUntil);
+
+  useEffect(() => {
+    if (user?.mustChangePassword && pathname !== "/change-password") {
+      router.replace("/change-password");
+    }
+  }, [pathname, router, user?.mustChangePassword]);
 
   useEffect(() => {
     function syncSession(next: WebSession | null) {
@@ -109,6 +119,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     updateWebSession(current.sessionId, { user: { ...current.user, ...updatedUser } });
   }, [session?.sessionId]);
 
+  const changePassword = useCallback(async (currentPassword: string, newPassword: string) => {
+    const { data } = await authApi.post<User>("/auth/change-password", {
+      currentPassword,
+      newPassword,
+    });
+    updateUser({ mustChangePassword: data.mustChangePassword ?? false });
+  }, [updateUser]);
+
   const isAdmin = user?.role === "LGU_ADMIN" || user?.role === "FIELD_WORKER";
   const isLguAdmin = user?.role === "LGU_ADMIN";
 
@@ -122,6 +140,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         register,
         verifyEmail,
         resendVerification,
+        changePassword,
         logout,
         updateUser,
         isAdmin,

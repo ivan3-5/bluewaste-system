@@ -118,9 +118,53 @@ class AuthService {
     }
   }
 
+  Future<void> requestPasswordReset({required String email}) async {
+    try {
+      await _dio.post<Map<String, dynamic>>(
+        "/auth/forgot-password",
+        data: {"email": email},
+      );
+    } on DioException catch (error) {
+      throw ApiException.fromDioError(error);
+    }
+  }
+
+  Future<void> resetPassword({
+    required String email,
+    required String code,
+    required String newPassword,
+  }) async {
+    try {
+      await _dio.post<Map<String, dynamic>>(
+        "/auth/reset-password",
+        data: {"email": email, "code": code, "newPassword": newPassword},
+      );
+    } on DioException catch (error) {
+      throw ApiException.fromDioError(error);
+    }
+  }
+
   Future<AppUser> getProfile() async {
     try {
       final response = await _dio.get<Map<String, dynamic>>("/auth/me");
+      return AppUser.fromJson(response.data ?? <String, dynamic>{});
+    } on DioException catch (error) {
+      throw ApiException.fromDioError(error);
+    }
+  }
+
+  Future<AppUser> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        "/auth/change-password",
+        data: {
+          "currentPassword": currentPassword,
+          "newPassword": newPassword,
+        },
+      );
       return AppUser.fromJson(response.data ?? <String, dynamic>{});
     } on DioException catch (error) {
       throw ApiException.fromDioError(error);

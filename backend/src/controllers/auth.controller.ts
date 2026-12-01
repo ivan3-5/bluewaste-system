@@ -1,6 +1,6 @@
 import { Request, Response } from "express";
 import { AuthService } from "../services/auth.service";
-import { AuthRequest } from "../middleware/auth";
+import { AuthRequest, invalidateAuthUserCache } from "../middleware/auth";
 import { env } from "../config/env";
 import { EmailVerificationError } from "../services/email-verification.service";
 import {
@@ -12,6 +12,7 @@ import {
 import { generateToken, verifyRefreshToken, verifyToken } from "../utils/jwt";
 import { sendError } from "../utils/http";
 import { ActivityLogService, formatActorName } from "../services/activity-log.service";
+import { PasswordResetError, PasswordResetService } from "../services/password-reset.service";
 
 /** Cookie name for the long-lived refresh token */
 const REFRESH_COOKIE = "refresh_token";
@@ -50,6 +51,41 @@ function webSessionEnded(res: Response) {
 }
 
 export class AuthController {
+  static async forgotPassword(req: Request, res: Response) {
+    try {
+      await PasswordResetService.request(req.body.email);
+      return res.json({ message: "If an active, verified account exists for that email, a password reset code has been sent." });
+    } catch (error: unknown) {
+      if (error instanceof PasswordResetError) {
+        if (error.retryAfterSeconds) res.setHeader("Retry-After", error.retryAfterSeconds);
+        return res.status(error.statusCode).json({ error: { code: error.code, message: error.message }, message: error.message, ...(error.retryAfterSeconds ? { retryAfterSeconds: error.retryAfterSeconds } : {}) });
+      }
+      return res.status(500).json({ message: "Could not send a password reset code." });
+    }
+  }
+
+  static async resetPassword(req: Request, res: Response) {
+    try {
+      const userId = await PasswordResetService.reset(req.body.email, req.body.code, req.body.newPassword);
+      await invalidateAuthUserCache(userId);
+      await ActivityLogService.log({
+        userId,
+        action: "USER_PASSWORD_RESET",
+        category: "AUTH",
+        description: "User reset their password using email verification",
+        entityType: "User",
+        entityId: userId,
+        metadata: { channel: "email" },
+      });
+      return res.json({ message: "Your password has been reset. You can now sign in with your new password." });
+    } catch (error: unknown) {
+      if (error instanceof PasswordResetError) {
+        return res.status(error.statusCode).json({ error: { code: error.code, message: error.message }, message: error.message });
+      }
+      return res.status(500).json({ message: "Could not reset your password." });
+    }
+  }
+
   static async register(req: Request, res: Response) {
     try {
       const result = await AuthService.register(req.body);
@@ -302,6 +338,31 @@ export class AuthController {
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : "Profile not found";
       res.status(404).json({ error: message });
+    }
+  }
+
+  static async changePassword(req: AuthRequest, res: Response) {
+    try {
+      const user = await AuthService.changePassword(
+        req.user!.id,
+        req.body.currentPassword,
+        req.body.newPassword,
+      );
+      await invalidateAuthUserCache(user.id);
+      await ActivityLogService.log({
+        userId: user.id,
+        userName: formatActorName(user),
+        userRole: user.role,
+        action: "PASSWORD_CHANGED",
+        category: "AUTH",
+        description: `${formatActorName(user)} changed their password`,
+        entityType: "User",
+        entityId: user.id,
+      });
+      res.set("Cache-Control", "no-store").json(user);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : "Password change failed.";
+      res.status(400).json({ error: message });
     }
   }
 

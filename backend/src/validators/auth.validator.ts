@@ -23,6 +23,21 @@ export const resendVerificationSchema = z.object({
   email: z.string().trim().email("Invalid email address").transform((email) => email.toLowerCase()),
 });
 
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, "Current password is required"),
+  newPassword: z.string().min(8, "New password must be at least 8 characters"),
+});
+
+export const forgotPasswordSchema = z.object({
+  email: z.string().trim().email("Invalid email address").transform((email) => email.toLowerCase()),
+});
+
+export const resetPasswordSchema = z.object({
+  email: z.string().trim().email("Invalid email address").transform((email) => email.toLowerCase()),
+  code: z.string().regex(/^\d{6}$/, "Enter the 6-digit code from your email."),
+  newPassword: z.string().min(8, "New password must be at least 8 characters"),
+});
+
 export const updateProfileSchema = z.object({
   firstName: z.string().min(1).max(50).optional(),
   lastName: z.string().min(1).max(50).optional(),

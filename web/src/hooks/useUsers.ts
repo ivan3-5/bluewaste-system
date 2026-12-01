@@ -48,7 +48,6 @@ export function useCreateUser() {
   return useMutation({
     mutationFn: async (payload: {
       email: string;
-      password: string;
       firstName: string;
       lastName: string;
       role: string;

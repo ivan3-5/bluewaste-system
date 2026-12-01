@@ -9,6 +9,7 @@ export interface User {
   address?: string;
   createdAt: string;
   updatedAt?: string;
+  mustChangePassword?: boolean;
 }
 
 export interface Report {

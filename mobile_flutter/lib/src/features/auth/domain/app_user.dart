@@ -8,6 +8,7 @@ class AppUser {
     this.phone,
     this.avatarUrl,
     this.address,
+    this.mustChangePassword = false,
   });
 
   final String id;
@@ -18,6 +19,7 @@ class AppUser {
   final String? phone;
   final String? avatarUrl;
   final String? address;
+  final bool mustChangePassword;
 
   String get fullName => "$firstName $lastName".trim();
   bool get isWorker => role == "FIELD_WORKER";
@@ -32,6 +34,7 @@ class AppUser {
       phone: json["phone"]?.toString(),
       avatarUrl: json["avatarUrl"]?.toString(),
       address: json["address"]?.toString(),
+      mustChangePassword: json["mustChangePassword"] == true,
     );
   }
 
@@ -45,6 +48,7 @@ class AppUser {
       "phone": phone,
       "avatarUrl": avatarUrl,
       "address": address,
+      "mustChangePassword": mustChangePassword,
     };
   }
 
@@ -54,6 +58,7 @@ class AppUser {
     String? phone,
     String? avatarUrl,
     String? address,
+    bool? mustChangePassword,
   }) {
     return AppUser(
       id: id,
@@ -64,6 +69,7 @@ class AppUser {
       phone: phone ?? this.phone,
       avatarUrl: avatarUrl ?? this.avatarUrl,
       address: address ?? this.address,
+      mustChangePassword: mustChangePassword ?? this.mustChangePassword,
     );
   }
 }

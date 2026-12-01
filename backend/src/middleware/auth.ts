@@ -15,6 +15,7 @@ export interface AuthRequest extends Request {
     role: string;
     firstName: string;
     lastName: string;
+    mustChangePassword?: boolean;
   };
 }
 
@@ -27,6 +28,7 @@ export interface CachedUserData {
   isActive: boolean;
   // Optional for cached entries written by releases before email verification.
   emailVerified?: boolean;
+  mustChangePassword?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -103,6 +105,10 @@ const AuthCache = {
   }
 };
 
+export async function invalidateAuthUserCache(userId: string) {
+  await AuthCache.invalidate(userId);
+}
+
 export const authenticate = async (
   req: AuthRequest,
   res: Response,
@@ -146,6 +152,7 @@ export const authenticate = async (
           lastName: true,
           isActive: true,
           emailVerified: true,
+          mustChangePassword: true,
         },
       });
       if (user) {
@@ -163,7 +170,21 @@ export const authenticate = async (
       role: user.role,
       firstName: user.firstName,
       lastName: user.lastName,
+        mustChangePassword: user.mustChangePassword ?? false,
     };
+
+    if (req.user.mustChangePassword) {
+      const route = `${req.baseUrl}${req.path}`.replace(/\/$/, "");
+      const passwordFlowAllowed = /^\/api(?:\/v1)?\/auth\/(?:me|change-password|logout|web\/(?:logout|session|activity))$/.test(route);
+      if (!passwordFlowAllowed) {
+        return sendError(
+          res,
+          403,
+          "Change your temporary password before using BlueWaste.",
+          "PASSWORD_CHANGE_REQUIRED",
+        );
+      }
+    }
 
     next();
   } catch (error) {
@@ -201,6 +222,7 @@ export const optionalAuth = async (
           lastName: true,
           isActive: true,
           emailVerified: true,
+          mustChangePassword: true,
         },
       });
       if (user) {
@@ -215,6 +237,7 @@ export const optionalAuth = async (
         role: user.role,
         firstName: user.firstName,
         lastName: user.lastName,
+      mustChangePassword: user.mustChangePassword ?? false,
       };
     }
 

@@ -54,7 +54,6 @@ interface UserFormData {
   firstName: string;
   lastName: string;
   email: string;
-  password: string;
   role: Role;
   phone: string;
 }
@@ -63,7 +62,6 @@ const emptyForm: UserFormData = {
   firstName: "",
   lastName: "",
   email: "",
-  password: "",
   role: "FIELD_WORKER",
   phone: "",
 };
@@ -142,7 +140,6 @@ export default function UsersPage() {
       firstName: user.firstName,
       lastName: user.lastName,
       email: user.email,
-      password: "",
       role: user.role as Role,
       phone: user.phone || "",
     });
@@ -155,12 +152,8 @@ export default function UsersPage() {
     e.preventDefault();
     setFormError("");
 
-    if (!form.firstName || !form.lastName || !form.email || !form.password) {
+    if (!form.firstName || !form.lastName || !form.email) {
       setFormError("Please fill in all required fields.");
-      return;
-    }
-    if (form.password.length < 6) {
-      setFormError("Password must be at least 6 characters.");
       return;
     }
 
@@ -169,14 +162,13 @@ export default function UsersPage() {
         firstName: form.firstName,
         lastName: form.lastName,
         email: form.email,
-        password: form.password,
         role: form.role,
         phone: form.phone || undefined,
       });
       pushToast({
         id: `user-create-${Date.now()}`,
         title: "User Created",
-        message: `User ${form.firstName} ${form.lastName} was created successfully.`,
+        message: `An account invitation was emailed to ${form.email}. They must change the temporary password after signing in.`,
         type: "STATUS_CHANGE",
         variant: "success",
         isRead: true,
@@ -605,7 +597,9 @@ export default function UsersPage() {
                   {field("Last Name", "lastName", "text", true)}
                 </div>
                 {field("Email", "email", "email", true)}
-                {field("Password", "password", "password", true)}
+                <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm leading-6 text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200">
+                  BlueWaste will generate a secure temporary password and email the sign-in details. The user must choose a new password on first login.
+                </div>
                 <div className="grid grid-cols-2 gap-4">
                   {roleField(ADD_ROLES)}
                   {field("Phone", "phone")}

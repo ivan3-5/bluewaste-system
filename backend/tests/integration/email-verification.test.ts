@@ -8,6 +8,7 @@ vi.mock("../../src/config/env", () => ({
     BREVO_API_KEY: "test-brevo-api-key",
     BREVO_SENDER_EMAIL: "noreply@example.test",
     BREVO_SENDER_NAME: "BlueWaste Test",
+    WEB_URL: "https://bluewaste.test",
   },
 }));
 
