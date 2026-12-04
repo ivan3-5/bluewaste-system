@@ -3,7 +3,7 @@
 import { useState } from "react";
 import {
   useNotifications,
-  useMarkAsRead,
+  useSetNotificationReadStatus,
   useMarkAllAsRead,
 } from "@/hooks/useNotifications";
 import { Button } from "@/components/ui/button";
@@ -27,7 +27,7 @@ export default function FieldWorkerNotificationsPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const { data, isLoading } = useNotifications(page, pageSize);
-  const markAsRead = useMarkAsRead();
+  const setReadStatus = useSetNotificationReadStatus();
   const markAllAsRead = useMarkAllAsRead();
 
   const notifications = data?.data || [];
@@ -58,7 +58,7 @@ export default function FieldWorkerNotificationsPage() {
             variant="outline"
             size="sm"
             onClick={() => markAllAsRead.mutate()}
-            disabled={markAllAsRead.isPending}
+            disabled={markAllAsRead.isPending || setReadStatus.isPending}
             className="dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
           >
             Mark All as Read
@@ -115,17 +115,15 @@ export default function FieldWorkerNotificationsPage() {
                       </Button>
                     </Link>
                   )}
-                  {!n.isRead && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-7 text-xs dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                      onClick={() => markAsRead.mutate(n.id)}
-                      disabled={markAsRead.isPending}
-                    >
-                      Mark as Read
-                    </Button>
-                  )}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    onClick={() => setReadStatus.mutate({ id: n.id, isRead: !n.isRead })}
+                    disabled={setReadStatus.isPending || markAllAsRead.isPending}
+                  >
+                    {n.isRead ? "Mark as unread" : "Mark as read"}
+                  </Button>
                 </div>
               </div>
             </div>

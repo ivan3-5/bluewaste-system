@@ -194,13 +194,19 @@ function InternalPoller({
             const events = buffer.split(/\r?\n\r?\n/);
             buffer = events.pop() ?? "";
             for (const event of events) {
+              if (event === ": notifications-changed") {
+                void queryClient.invalidateQueries({ queryKey: ["notifications"] });
+                continue;
+              }
               const payload = event
                 .split(/\r?\n/)
                 .find((line) => line.startsWith("data: "))
                 ?.slice(6);
               if (!payload) continue;
               try {
-                onNotificationsRef.current([JSON.parse(payload) as Notification]);
+                const notification = JSON.parse(payload) as Notification;
+                if (!notification.id) continue;
+                onNotificationsRef.current([notification]);
                 void queryClient.invalidateQueries({ queryKey: ["notifications"] });
               } catch {
                 // Ignore malformed events and keep the stream alive.

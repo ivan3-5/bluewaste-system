@@ -3,7 +3,7 @@
 import { useState, useMemo } from "react";
 import {
   useNotifications,
-  useMarkAsRead,
+  useSetNotificationReadStatus,
 } from "@/hooks/useNotifications";
 import { Button } from "@/components/ui/button";
 import { PaginationControls } from "@/components/ui/pagination";
@@ -19,6 +19,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CheckCheck,
+  Mail,
   Eye,
   Radio,
   Search,
@@ -124,7 +125,7 @@ export default function NotificationsPage() {
   const [searchQuery, setSearchQuery] = useState("");
 
   const { data, isLoading } = useNotifications(page, pageSize);
-  const markAsRead = useMarkAsRead();
+  const setReadStatus = useSetNotificationReadStatus();
 
   const notifications = useMemo(() => data?.data || [], [data?.data]);
   const pagination = data?.pagination;
@@ -672,19 +673,20 @@ export default function NotificationsPage() {
                               );
                             })()}
 
-                            {!n.isRead && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => markAsRead.mutate(n.id)}
-                                disabled={markAsRead.isPending}
-                                className="h-8 rounded-xl text-xs font-bold gap-1.5 px-3 text-gray-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 hover:border-blue-200 dark:hover:border-blue-800 hover:bg-blue-50/50 dark:hover:bg-blue-950/50 border-gray-200 dark:border-slate-700 transition-all"
-                                title="Mark this notification as read"
-                              >
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setReadStatus.mutate({ id: n.id, isRead: !n.isRead })}
+                              disabled={setReadStatus.isPending}
+                              className="h-8 rounded-xl text-xs font-bold gap-1.5 px-3 text-gray-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 hover:border-blue-200 dark:hover:border-blue-800 hover:bg-blue-50/50 dark:hover:bg-blue-950/50 border-gray-200 dark:border-slate-700 transition-all"
+                            >
+                              {n.isRead ? (
+                                <Mail className="w-3.5 h-3.5 text-blue-500 dark:text-blue-400" />
+                              ) : (
                                 <CheckCheck className="w-3.5 h-3.5 text-blue-500 dark:text-blue-400" />
-                                Dismiss
-                              </Button>
-                            )}
+                              )}
+                              {n.isRead ? "Mark as unread" : "Mark as read"}
+                            </Button>
                           </div>
                         </div>
                       </div>

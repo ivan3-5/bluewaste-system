@@ -7,6 +7,7 @@ import {
   Bell,
   CheckCheck,
   Check,
+  Mail,
   Clock,
   FileText,
   RefreshCw,
@@ -19,7 +20,7 @@ import {
 import {
   useNotifications,
   useUnreadCount,
-  useMarkAsRead,
+  useSetNotificationReadStatus,
   useMarkAllAsRead,
 } from "@/hooks/useNotifications";
 import { useAuth } from "@/providers/AuthProvider";
@@ -79,7 +80,7 @@ export function NotificationBell({ href, className }: NotificationBellProps = {}
 
   const { data: unreadData } = useUnreadCount();
   const { data: notificationsData, isLoading } = useNotifications(1, 10);
-  const markAsRead = useMarkAsRead();
+  const setReadStatus = useSetNotificationReadStatus();
   const markAllAsRead = useMarkAllAsRead();
 
   const unreadCount = unreadData?.count || 0;
@@ -102,7 +103,7 @@ export function NotificationBell({ href, className }: NotificationBellProps = {}
 
   const handleNotificationClick = (notification: Notification) => {
     if (!notification.isRead) {
-      markAsRead.mutate(notification.id);
+      setReadStatus.mutate({ id: notification.id, isRead: true });
     }
     setOpen(false);
     const destination = getNotificationDestination(notification, user?.role);
@@ -157,7 +158,7 @@ export function NotificationBell({ href, className }: NotificationBellProps = {}
           <button
             type="button"
             onClick={() => markAllAsRead.mutate()}
-            disabled={unreadCount === 0 || markAllAsRead.isPending}
+            disabled={unreadCount === 0 || markAllAsRead.isPending || setReadStatus.isPending}
             className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:text-blue-700 dark:hover:text-blue-400 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             title="Mark all notifications as read"
           >
@@ -208,6 +209,7 @@ export function NotificationBell({ href, className }: NotificationBellProps = {}
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
                       handleNotificationClick(n);
@@ -274,21 +276,18 @@ export function NotificationBell({ href, className }: NotificationBellProps = {}
                         <span className="capitalize text-[10px]">{config.label}</span>
                       </div>
 
-                      {!n.isRead && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            markAsRead.mutate(n.id);
-                          }}
-                          disabled={markAsRead.isPending}
-                          className="text-[10px] font-medium text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 flex items-center gap-0.5 px-1 py-0.5 rounded hover:bg-blue-50 dark:hover:bg-slate-800 transition-colors"
-                          title="Mark as read"
-                        >
-                          <Check className="w-2.5 h-2.5" />
-                          <span>Mark read</span>
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setReadStatus.mutate({ id: n.id, isRead: !n.isRead });
+                        }}
+                        disabled={setReadStatus.isPending || markAllAsRead.isPending}
+                        className="text-[10px] font-medium text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 flex items-center gap-0.5 px-1 py-0.5 rounded hover:bg-blue-50 dark:hover:bg-slate-800 transition-colors"
+                      >
+                        {n.isRead ? <Mail className="w-2.5 h-2.5" /> : <Check className="w-2.5 h-2.5" />}
+                        <span>{n.isRead ? "Mark as unread" : "Mark as read"}</span>
+                      </button>
                     </div>
                   </div>
                 </div>

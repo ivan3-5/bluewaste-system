@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import {
   useNotifications,
-  useMarkAsRead,
+  useSetNotificationReadStatus,
   useMarkAllAsRead,
 } from "@/hooks/useNotifications";
 import { Button } from "@/components/ui/button";
@@ -27,7 +27,7 @@ export default function CitizenNotificationsPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const { data, isLoading } = useNotifications(page, pageSize);
-  const markAsRead = useMarkAsRead();
+  const setReadStatus = useSetNotificationReadStatus();
   const markAllAsRead = useMarkAllAsRead();
 
   const notifications = data?.data || [];
@@ -62,7 +62,7 @@ export default function CitizenNotificationsPage() {
             variant="default"
             size="sm"
             onClick={() => markAllAsRead.mutate()}
-            disabled={unreadCount === 0 || markAllAsRead.isPending}
+            disabled={unreadCount === 0 || markAllAsRead.isPending || setReadStatus.isPending}
             aria-label="Mark all notifications as read"
           >
             Mark All as Read
@@ -126,17 +126,15 @@ export default function CitizenNotificationsPage() {
                     </Link>
                   )}
 
-                  {!n.isRead && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-8 text-sm"
-                      onClick={() => markAsRead.mutate(n.id)}
-                      disabled={markAsRead.isPending}
-                    >
-                      Mark as Read
-                    </Button>
-                  )}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-sm"
+                    onClick={() => setReadStatus.mutate({ id: n.id, isRead: !n.isRead })}
+                    disabled={setReadStatus.isPending || markAllAsRead.isPending}
+                  >
+                    {n.isRead ? "Mark as unread" : "Mark as read"}
+                  </Button>
                 </div>
               </div>
             </div>

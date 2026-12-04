@@ -103,6 +103,8 @@ describe("Notification delivery API", () => {
   });
 
   it("scopes mark-as-read and mark-all operations to the authenticated recipient", async () => {
+    prismaMock.notification.updateMany.mockResolvedValue({ count: 1 });
+
     await request(app)
       .put("/api/v1/notifications/notification-1/read")
       .set("Authorization", makeToken(citizenId))
@@ -120,6 +122,44 @@ describe("Notification delivery API", () => {
       where: { userId: citizenId, isRead: false },
       data: { isRead: true },
     });
+  });
+
+  it("marks a notification unread and refreshes only the recipient's open streams", async () => {
+    prismaMock.notification.updateMany.mockResolvedValue({ count: 1 });
+    const recipientStream = { write: vi.fn() } as unknown as Response;
+    const otherStream = { write: vi.fn() } as unknown as Response;
+    const disconnectRecipient = registerSSEClient(citizenId, recipientStream);
+    const disconnectOther = registerSSEClient("other-user", otherStream);
+
+    try {
+      await request(app)
+        .put("/api/v1/notifications/notification-1/unread")
+        .set("Authorization", makeToken(citizenId))
+        .expect(200);
+
+      expect(prismaMock.notification.updateMany).toHaveBeenCalledWith({
+        where: { id: "notification-1", userId: citizenId },
+        data: { isRead: false },
+      });
+      expect(recipientStream.write).toHaveBeenCalledWith(": notifications-changed\n\n");
+      expect(otherStream.write).not.toHaveBeenCalled();
+    } finally {
+      disconnectRecipient();
+      disconnectOther();
+    }
+  });
+
+  it("rejects unauthenticated unread changes and hides notifications owned by others", async () => {
+    await request(app).put("/api/v1/notifications/notification-1/unread").expect(401);
+    expect(prismaMock.notification.updateMany).not.toHaveBeenCalled();
+
+    prismaMock.notification.updateMany.mockResolvedValue({ count: 0 });
+    const response = await request(app)
+      .put("/api/v1/notifications/notification-1/unread")
+      .set("Authorization", makeToken(citizenId))
+      .expect(404);
+
+    expect(response.body.code).toBe("NOTIFICATION_NOT_FOUND");
   });
 
   it("requires authentication before opening the real-time stream", async () => {

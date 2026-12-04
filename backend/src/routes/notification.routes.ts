@@ -15,5 +15,6 @@ router.get(
 );
 router.put("/read-all", authenticate, NotificationController.markAllAsRead);
 router.put("/:id/read", authenticate, NotificationController.markAsRead);
+router.put("/:id/unread", authenticate, NotificationController.markAsUnread);
 
 export default router;

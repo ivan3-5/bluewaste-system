@@ -1,5 +1,5 @@
 import prisma from "../config/database";
-import { NotificationType } from "@prisma/client";
+import { NotificationType, Prisma } from "@prisma/client";
 import { Response } from "express";
 import {
   getPaginationParams,
@@ -12,15 +12,10 @@ import {
 // ---------------------------------------------------------------------------
 const sseClients = new Map<string, Set<Response>>();
 
-/**
- * Push a notification event to all open SSE connections for the given user.
- * Called internally after every `prisma.notification.create()`.
- */
-function notifySSE(userId: string, notification: object) {
+function writeSSE(userId: string, data: string) {
   const connections = sseClients.get(userId);
-  if (!connections || connections.size === 0) return;
+  if (!connections) return;
 
-  const data = `data: ${JSON.stringify(notification)}\n\n`;
   for (const res of connections) {
     try {
       res.write(data);
@@ -48,6 +43,14 @@ export function registerSSEClient(userId: string, res: Response): () => void {
   };
 }
 
+type NotificationInput = {
+  userId: string;
+  title: string;
+  message: string;
+  type: string;
+  reportId?: string;
+};
+
 export class NotificationService {
   static async getNotificationsSince(userId: string, since: Date) {
     const data = await prisma.notification.findMany({
@@ -63,14 +66,11 @@ export class NotificationService {
     return { data };
   }
 
-  static async create(data: {
-    userId: string;
-    title: string;
-    message: string;
-    type: string;
-    reportId?: string;
-  }) {
-    const notification = await prisma.notification.create({
+  static createEntry(
+    data: NotificationInput,
+    db: Pick<Prisma.TransactionClient, "notification"> = prisma,
+  ) {
+    return db.notification.create({
       data: {
         userId: data.userId,
         title: data.title,
@@ -84,10 +84,15 @@ export class NotificationService {
         },
       },
     });
+  }
 
-    // Push to any open SSE connections for this user
-    notifySSE(data.userId, notification);
+  static publish(notification: { userId: string }) {
+    writeSSE(notification.userId, `data: ${JSON.stringify(notification)}\n\n`);
+  }
 
+  static async create(data: NotificationInput) {
+    const notification = await this.createEntry(data);
+    this.publish(notification);
     return notification;
   }
 
@@ -118,18 +123,23 @@ export class NotificationService {
     return buildPaginatedResponse(notifications, total, pagination);
   }
 
-  static async markAsRead(notificationId: string, userId: string) {
-    return prisma.notification.updateMany({
+  static async setReadStatus(notificationId: string, userId: string, isRead: boolean) {
+    const result = await prisma.notification.updateMany({
       where: { id: notificationId, userId },
-      data: { isRead: true },
+      data: { isRead },
     });
+    // Older clients already ignore SSE comments.
+    if (result.count > 0) writeSSE(userId, ": notifications-changed\n\n");
+    return result;
   }
 
   static async markAllAsRead(userId: string) {
-    return prisma.notification.updateMany({
+    const result = await prisma.notification.updateMany({
       where: { userId, isRead: false },
       data: { isRead: true },
     });
+    if (result.count > 0) writeSSE(userId, ": notifications-changed\n\n");
+    return result;
   }
 
   static async getUnreadCount(userId: string) {

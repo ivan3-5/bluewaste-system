@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import api from "@/lib/api";
 import { useAuth } from "@/providers/AuthProvider";
+import { useLiveNotifications } from "@/contexts/LiveNotificationContext";
 import { PaginatedResponse, Notification } from "@/types";
 
 export function useNotifications(page: number = 1, limit: number = 10) {
@@ -34,18 +35,24 @@ export function useUnreadCount() {
   });
 }
 
-export function useMarkAsRead() {
+export function useSetNotificationReadStatus() {
   const queryClient = useQueryClient();
+  const { pushToast } = useLiveNotifications();
 
   return useMutation({
-    mutationFn: async (id: string) => {
-      await api.put(`/notifications/${id}/read`);
+    mutationFn: async ({ id, isRead }: { id: string; isRead: boolean }) => {
+      await api.put(`/notifications/${id}/${isRead ? "read" : "unread"}`);
     },
-    onSuccess: () => {
-      // Invalidate both notifications and unread count
-      queryClient.invalidateQueries({ queryKey: ["notifications"] });
-      queryClient.invalidateQueries({
-        queryKey: ["notifications", "unread-count"],
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["notifications"] }),
+    onError: (_error, { id }) => {
+      pushToast({
+        id: `notification-update-${id}`,
+        title: "Notification update failed",
+        message: "Try changing its read status again.",
+        type: "SYSTEM",
+        variant: "error",
+        isRead: true,
+        createdAt: new Date().toISOString(),
       });
     },
   });
@@ -58,12 +65,6 @@ export function useMarkAllAsRead() {
     mutationFn: async () => {
       await api.put("/notifications/read-all");
     },
-    onSuccess: () => {
-      // Invalidate both notifications and unread count
-      queryClient.invalidateQueries({ queryKey: ["notifications"] });
-      queryClient.invalidateQueries({
-        queryKey: ["notifications", "unread-count"],
-      });
-    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["notifications"] }),
   });
 }

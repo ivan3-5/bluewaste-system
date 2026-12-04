@@ -1,7 +1,7 @@
 import { Response } from "express";
 import { NotificationService, registerSSEClient } from "../services/notification.service";
 import { AuthRequest } from "../middleware/auth";
-import { handleControllerError, QueryFilters } from "../utils/http";
+import { handleControllerError, QueryFilters, sendError } from "../utils/http";
 
 export class NotificationController {
   static async getUserNotifications(req: AuthRequest, res: Response) {
@@ -19,10 +19,22 @@ export class NotificationController {
 
   static async markAsRead(req: AuthRequest, res: Response) {
     try {
-      await NotificationService.markAsRead(req.params.id, req.user!.id);
+      await NotificationService.setReadStatus(req.params.id, req.user!.id, true);
       res.json({ message: "Notification marked as read" });
     } catch (error) {
       handleControllerError(res, error, "Failed to mark notification as read", "NOTIFICATION_READ_FAILED");
+    }
+  }
+
+  static async markAsUnread(req: AuthRequest, res: Response) {
+    try {
+      const result = await NotificationService.setReadStatus(req.params.id, req.user!.id, false);
+      if (result.count === 0) {
+        return sendError(res, 404, "Notification not found", "NOTIFICATION_NOT_FOUND");
+      }
+      res.json({ message: "Notification marked as unread" });
+    } catch (error) {
+      handleControllerError(res, error, "Failed to mark notification as unread", "NOTIFICATION_UNREAD_FAILED");
     }
   }
 
