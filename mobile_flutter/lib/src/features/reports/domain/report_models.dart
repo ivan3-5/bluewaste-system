@@ -132,6 +132,27 @@ class ReportRecord {
 
   String get displayTitle => _cleanWasteTitle(title);
 
+  Map<String, dynamic> toJson() => {
+    "id": id,
+    "title": title,
+    "description": description,
+    "category": category,
+    "status": status,
+    "latitude": latitude,
+    "longitude": longitude,
+    "address": address,
+    "isAnonymous": isAnonymous,
+    "createdAt": createdAt.toIso8601String(),
+    "updatedAt": updatedAt.toIso8601String(),
+    "severity": severity,
+    "analysisWasteCount": analysisWasteCount,
+    "aiReason": aiReason,
+    "images": [
+      for (final image in images)
+        {"id": image.id, "imageUrl": image.imageUrl, "type": image.type},
+    ],
+  };
+
   factory ReportRecord.fromJson(Map<String, dynamic> json) {
     double parseDouble(dynamic value, double fallback) {
       if (value is num) return value.toDouble();

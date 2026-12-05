@@ -15,6 +15,8 @@ import "../../../core/storage/session_storage.dart";
 import "../domain/report_models.dart";
 import "report_service.dart";
 
+const maxCleanupPhotos = 5;
+
 class OfflineReportPayload {
   OfflineReportPayload({
     required this.id,
@@ -57,7 +59,11 @@ class OfflineReportPayload {
 
   final String? lastError;
 
+  bool get isCleanupDraft => data["cleanupDraft"] == true;
+  bool get completesCleanup => data["completeCleanup"] == true;
+
   OfflineReportPayload copyWith({
+    Map<String, dynamic>? data,
     String? remoteReportId,
     List<String>? imagePaths,
     int? uploadedCount,
@@ -69,7 +75,7 @@ class OfflineReportPayload {
   }) {
     return OfflineReportPayload(
       id: id,
-      data: data,
+      data: data ?? this.data,
       imagePaths: imagePaths ?? this.imagePaths,
       userId: userId,
       photoType: photoType,
@@ -132,11 +138,19 @@ class SyncResult {
 
 /// Live counts of the offline queue for the UI.
 class QueueSummary {
-  const QueueSummary({this.pending = 0, this.failed = 0, this.lastError});
+  const QueueSummary({
+    this.pending = 0,
+    this.failed = 0,
+    this.lastError,
+    this.cleanupDrafts = const {},
+    this.queuedCleanupTaskIds = const {},
+  });
 
   final int pending;
   final int failed;
   final String? lastError;
+  final Map<String, List<String>> cleanupDrafts;
+  final Set<String> queuedCleanupTaskIds;
 
   int get total => pending + failed;
 }
@@ -155,6 +169,7 @@ class OfflineService {
   bool _syncRequested = false;
   bool _disposed = false;
   final _stagingIds = <String>{};
+  final _editingCleanupTasks = <String>{};
   StreamSubscription<ConnectivityResult>? _connectivitySub;
   AppLifecycleListener? _lifecycleListener;
   Timer? _retryTimer;
@@ -195,17 +210,132 @@ class OfflineService {
     }
   }
 
-  Future<String> queueCleanupPhotos(String reportId, List<String> paths) async {
+  /// Keeps previously loaded tasks available when the worker opens the app offline.
+  Future<List<ReportRecord>> loadWorkerTasks() async {
+    final userId = (await _storage.readUserJson())?["id"]?.toString();
+    if (userId == null || userId.isEmpty) return [];
+
+    try {
+      final tasks = (await _reportService.getAssignedReports(page: 1, limit: 100)).data;
+      if ((await _storage.readUserJson())?["id"]?.toString() != userId) return [];
+      try {
+        final cache = await Hive.openBox<String>("worker_tasks");
+        await cache.put(userId, jsonEncode(tasks.map((task) => task.toJson()).toList()));
+      } catch (error) {
+        debugPrint("[OfflineService] Could not cache worker tasks: $error");
+      }
+      return tasks;
+    } on ApiException catch (error) {
+      if (!error.isTimeoutOrNetworkError) rethrow;
+      final cache = await Hive.openBox<String>("worker_tasks");
+      final saved = cache.get(userId);
+      if (saved == null) return [];
+      return (jsonDecode(saved) as List<dynamic>)
+          .whereType<Map<String, dynamic>>()
+          .map(ReportRecord.fromJson)
+          .toList();
+    }
+  }
+
+  Future<OfflineReportPayload?> _cleanupEntry(String reportId) async {
     final userId = (await _storage.readUserJson())?["id"]?.toString();
     if (userId == null || userId.isEmpty) {
-      throw ApiException("Sign in to upload cleanup photos.");
+      throw ApiException("Sign in to save cleanup proof.");
     }
-    final queued = await getQueuedReports();
-    if (queued.any((entry) => entry.userId == userId &&
-        entry.photoType == "CLEANUP" && entry.remoteReportId == reportId)) {
-      throw ApiException("This task already has saved cleanup photos. Sync those photos first.");
+    return (await getQueuedReports()).where((entry) =>
+        entry.userId == userId &&
+        entry.photoType == "CLEANUP" &&
+        entry.remoteReportId == reportId).firstOrNull;
+  }
+
+  Future<void> addCleanupDraftPhotos(
+    String reportId,
+    List<String> paths, {
+    required int uploadedCount,
+  }) async {
+    if (!_editingCleanupTasks.add(reportId)) return;
+    try {
+      final draft = await _cleanupEntry(reportId);
+      if (draft != null && !draft.isCleanupDraft) {
+        throw ApiException("This task already has a cleanup submission waiting to sync.");
+      }
+      final draftPaths = draft?.imagePaths ?? const <String>[];
+      if (uploadedCount + draftPaths.length + paths.length > maxCleanupPhotos) {
+        throw ApiException("You can attach up to $maxCleanupPhotos cleanup photos per task.");
+      }
+      if (draft == null) {
+        await queueReport(
+          data: {"cleanupDraft": true},
+          imagePaths: paths,
+          remoteReportId: reportId,
+          photoType: "CLEANUP",
+        );
+      } else {
+        final copied = await _copyImages(
+          draft.id,
+          paths,
+          requireDurable: true,
+          prefix: "${DateTime.now().microsecondsSinceEpoch}_",
+        );
+        await _save(draft.copyWith(imagePaths: [...draftPaths, ...copied]));
+      }
+    } finally {
+      _editingCleanupTasks.remove(reportId);
     }
-    return queueReport(data: {}, imagePaths: paths, remoteReportId: reportId, photoType: "CLEANUP");
+  }
+
+  Future<void> removeCleanupDraftPhoto(String reportId, String path) async {
+    if (!_editingCleanupTasks.add(reportId)) return;
+    try {
+      final draft = await _cleanupEntry(reportId);
+      if (draft == null || !draft.isCleanupDraft || !draft.imagePaths.contains(path)) return;
+      final remaining = draft.imagePaths.where((photo) => photo != path).toList();
+      if (remaining.isEmpty) {
+        await removeQueuedReport(draft.id);
+      } else {
+        await _save(draft.copyWith(imagePaths: remaining));
+        try {
+          await File(path).delete();
+        } on FileSystemException catch (error) {
+          debugPrint("[OfflineService] Could not delete draft photo: $error");
+        }
+      }
+    } finally {
+      _editingCleanupTasks.remove(reportId);
+    }
+  }
+
+  /// Persists the worker's confirmation before trying the network.
+  Future<OfflineReportPayload?> submitCleanup(
+    String reportId, {
+    required bool hasUploadedProof,
+  }) async {
+    if (!_editingCleanupTasks.add(reportId)) {
+      throw ApiException("Cleanup photos are being updated. Please try again.");
+    }
+    try {
+      final entry = await _cleanupEntry(reportId);
+      if (entry != null && !entry.isCleanupDraft && !entry.completesCleanup) {
+        throw ApiException("Sync the saved cleanup photos before completing this task.");
+      }
+      if (entry == null && !hasUploadedProof) {
+        throw ApiException("Add at least one cleanup photo in Tasks before marking this task as cleaned.");
+      }
+      if (entry == null) {
+        await queueReport(
+          data: {"completeCleanup": true},
+          imagePaths: [],
+          remoteReportId: reportId,
+          photoType: "CLEANUP",
+        );
+      } else if (entry.isCleanupDraft) {
+        await _save(entry.copyWith(data: {"completeCleanup": true}));
+      }
+      await syncOfflineReports();
+      return await _cleanupEntry(reportId);
+    } finally {
+      _editingCleanupTasks.remove(reportId);
+    }
   }
 
   Future<void> _save(OfflineReportPayload payload) async {
@@ -220,7 +350,12 @@ class OfflineService {
     );
   }
 
-  Future<List<String>> _copyImages(String id, List<String> sourcePaths, {required bool requireDurable}) async {
+  Future<List<String>> _copyImages(
+    String id,
+    List<String> sourcePaths, {
+    required bool requireDurable,
+    String prefix = "",
+  }) async {
     final dir = await _reportDir(id);
     await dir.create(recursive: true);
 
@@ -228,7 +363,7 @@ class OfflineService {
     for (var i = 0; i < sourcePaths.length; i++) {
       final source = sourcePaths[i];
       final name = source.split(RegExp(r'[/\\]')).last;
-      final target = "${dir.path}${Platform.pathSeparator}${i}_$name";
+      final target = "${dir.path}${Platform.pathSeparator}$prefix${i}_$name";
       try {
         await File(source).copy(target);
         copied.add(target);
@@ -401,7 +536,8 @@ class OfflineService {
   }
 
   Future<SyncResult> _runSync() async {
-    final queuedReports = await getQueuedReports();
+    final queuedReports = (await getQueuedReports())
+        .where((entry) => !entry.isCleanupDraft);
     if (_disposed || queuedReports.isEmpty) return const SyncResult();
     final token = await _storage.readToken();
     if (token == null || token.isEmpty) {
@@ -432,6 +568,13 @@ class OfflineService {
               );
               current = current.copyWith(uploadedCount: index + 1);
               await _save(current);
+            }
+            if (current.completesCleanup) {
+              await _reportService.updateStatus(
+                reportId: current.remoteReportId!,
+                status: "CLEANED",
+                notes: "Cleanup completed from the mobile app",
+              );
             }
             await removeQueuedReport(current.id);
             uploaded++;
@@ -565,11 +708,20 @@ class OfflineService {
 
   Future<QueueSummary> queueSummary() async {
     final reports = await _currentUserReports();
-    final failed = reports.where((r) => r.failed).toList();
+    final queued = reports.where((entry) => !entry.isCleanupDraft);
+    final failed = queued.where((r) => r.failed).toList();
     return QueueSummary(
-      pending: reports.length - failed.length,
+      pending: queued.length - failed.length,
       failed: failed.length,
       lastError: failed.isEmpty ? null : failed.last.lastError,
+      cleanupDrafts: {
+        for (final entry in reports)
+          if (entry.isCleanupDraft) entry.remoteReportId!: entry.imagePaths,
+      },
+      queuedCleanupTaskIds: {
+        for (final entry in queued)
+          if (entry.photoType == "CLEANUP") entry.remoteReportId!,
+      },
     );
   }
 

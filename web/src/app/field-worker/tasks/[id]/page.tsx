@@ -8,6 +8,7 @@ import Image from "next/image";
 import dynamic from "next/dynamic";
 import {
   useReport,
+  useRemoveCleanupPhoto,
   useUpdateReportStatus,
   useUploadReportImages,
 } from "@/hooks/useReports";
@@ -31,7 +32,6 @@ import {
   MapPin,
   Clock,
   Camera,
-  Upload,
   X,
   CheckCircle2,
   AlertTriangle,
@@ -83,6 +83,7 @@ export default function TaskDetailPage() {
   const { data: report, isLoading } = useReport(id);
   const updateStatus = useUpdateReportStatus();
   const uploadImages = useUploadReportImages();
+  const removeCleanupPhoto = useRemoveCleanupPhoto();
   const { pushToast } = useLiveNotifications();
 
   const [statusNotes, setStatusNotes] = useState("");
@@ -124,7 +125,32 @@ export default function TaskDetailPage() {
     setPhotoError("");
   };
 
-  const handleTaskAction = async (newStatus?: ReportStatus) => {
+  const handleRemoveUploadedPhoto = async (image: ReportImage) => {
+    if (!report || report.status !== "IN_PROGRESS" || isSubmitting) return;
+    if (!window.confirm("Remove this uploaded cleanup photo?")) return;
+
+    setIsSubmitting(true);
+    setSuccess("");
+    setPhotoError("");
+    try {
+      await removeCleanupPhoto.mutateAsync({ reportId: report.id, imageId: image.id });
+      setSuccess("Cleanup photo removed.");
+    } catch (error) {
+      pushToast({
+        id: `cleanup-photo-error-${image.id}-${Date.now()}`,
+        title: "Could not remove cleanup photo",
+        message: getApiErrorMessage(error, "Please try again."),
+        type: "STATUS_CHANGE",
+        variant: "error",
+        isRead: true,
+        createdAt: new Date().toISOString(),
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleTaskAction = async (newStatus: ReportStatus) => {
     if (!report || isSubmitting) return;
 
     // Guard: Prevent marking as cleaned if there are no cleanup proof photos
@@ -133,7 +159,7 @@ export default function TaskDetailPage() {
         id: `task-status-warn-${report.id}-${Date.now()}`,
         title: "Cleanup Proof Required",
         message:
-          "Please upload at least one cleanup proof photo before marking the task as cleaned.",
+          "Add at least one cleanup proof photo before marking the task as cleaned.",
         type: "STATUS_CHANGE",
         variant: "warning",
         isRead: true,
@@ -142,18 +168,12 @@ export default function TaskDetailPage() {
       return;
     }
 
-    const shouldUpload = newStatus === undefined || newStatus === "CLEANED";
-    if (shouldUpload && cleanupPhotos.length > 0 && photoCount > MAX_REPORT_PHOTOS) {
-      setPhotoError(`Keep up to ${MAX_REPORT_PHOTOS} cleanup photos, including photos already uploaded.`);
-      return;
-    }
-
     setIsSubmitting(true);
     setSuccess("");
     setPhotoError("");
 
     try {
-      if (shouldUpload && cleanupPhotos.length > 0) {
+      if (newStatus === "CLEANED" && cleanupPhotos.length > 0) {
         await uploadImages.mutateAsync({
           reportId: report.id,
           files: cleanupPhotos,
@@ -162,17 +182,12 @@ export default function TaskDetailPage() {
         });
       }
 
-      if (!newStatus) {
-        setSuccess("Cleanup photos uploaded.");
-        setActivePhotoTab("cleanup");
-        return;
-      }
-
       await updateStatus.mutateAsync({
         id: report.id,
         status: newStatus,
         notes: statusNotes || undefined,
       });
+      if (newStatus === "CLEANED") setActivePhotoTab("cleanup");
 
       const msg =
         newStatus === "CLEANED"
@@ -451,30 +466,43 @@ export default function TaskDetailPage() {
               ) : (
                 existingCleanupImages.length > 0 ? (
                   <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3">
-                    {existingCleanupImages.map((img: ReportImage) => (
-                      <button
-                        key={img.id}
-                        onClick={() => setLightboxImage(img.imageUrl)}
-                        className="group relative aspect-square overflow-hidden rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/30 dark:bg-emerald-950/20 shadow-xs transition hover:scale-[1.02] hover:shadow-md"
-                      >
-                        <Image
-                          src={img.imageUrl}
-                          alt="Cleanup proof"
-                          fill
-                          sizes="(max-width: 640px) 33vw, 20vw"
-                          className="object-cover transition duration-300 group-hover:brightness-95"
-                        />
-                        <div className="absolute inset-0 flex items-center justify-center bg-black/30 opacity-0 transition group-hover:opacity-100">
-                          <span className="rounded-lg bg-black/60 px-2 py-1 text-[10px] font-bold text-white backdrop-blur-xs">
-                            View Full
-                          </span>
-                        </div>
-                      </button>
+                    {existingCleanupImages.map((img, index) => (
+                      <div key={img.id} className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setLightboxImage(img.imageUrl)}
+                          className="group relative block w-full aspect-square overflow-hidden rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/30 dark:bg-emerald-950/20 shadow-xs transition hover:scale-[1.02] hover:shadow-md"
+                        >
+                          <Image
+                            src={img.imageUrl}
+                            alt="Cleanup proof"
+                            fill
+                            sizes="(max-width: 640px) 33vw, 20vw"
+                            className="object-cover transition duration-300 group-hover:brightness-95"
+                          />
+                          <div className="absolute inset-0 flex items-center justify-center bg-black/30 opacity-0 transition group-hover:opacity-100">
+                            <span className="rounded-lg bg-black/60 px-2 py-1 text-[10px] font-bold text-white backdrop-blur-xs">
+                              View Full
+                            </span>
+                          </div>
+                        </button>
+                        {report.status === "IN_PROGRESS" && (
+                          <button
+                            type="button"
+                            aria-label={`Remove cleanup photo ${index + 1}`}
+                            disabled={isSubmitting}
+                            onClick={() => void handleRemoveUploadedPhoto(img)}
+                            className="absolute right-1 top-1 grid h-9 w-9 place-items-center rounded-full bg-slate-900/85 text-white hover:bg-red-700 focus-visible:ring-2 focus-visible:ring-white disabled:opacity-50"
+                          >
+                            <X className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
                     ))}
                   </div>
                 ) : (
                   <div className="py-8 text-center text-xs text-slate-400 dark:text-slate-500">
-                    No cleanup photos uploaded yet. When marking this task as cleaned, upload photos to verify work.
+                    No cleanup photos uploaded yet.
                   </div>
                 )
               )}
@@ -544,7 +572,7 @@ export default function TaskDetailPage() {
                   </div>
 
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {existingCleanupImages.length} uploaded · JPG, PNG, WEBP or GIF · 4 MB each
+                    Selected photos upload when you choose Mark as Cleaned. JPG, PNG, WEBP or GIF · 4 MB each
                   </p>
                   {remainingPhotoSlots > 0 && (
                     <div className="flex flex-wrap gap-2">
@@ -560,11 +588,6 @@ export default function TaskDetailPage() {
                   )}
                   <ReportPhotoThumbnails files={cleanupPhotos} onRemove={isSubmitting ? undefined : removePhoto} />
                   {photoError && <p role="alert" className="text-xs text-red-700 dark:text-red-400">{photoError}</p>}
-                  {cleanupPhotos.length > 0 && (
-                    <Button type="button" variant="outline" size="sm" disabled={isSubmitting} onClick={() => void handleTaskAction()}>
-                      <Upload className="mr-1.5 h-4 w-4" /> Upload Photos
-                    </Button>
-                  )}
                 </div>
               )}
 
@@ -604,7 +627,7 @@ export default function TaskDetailPage() {
                         disabled={isActionDisabled}
                         title={
                           isCleanAction && !hasCleanupProof
-                            ? "Please upload at least 1 cleanup proof photo to enable this action"
+                            ? "Add at least one cleanup proof photo to enable this action"
                             : undefined
                         }
                         className={`w-full flex items-center justify-center gap-2 rounded-xl py-2.5 px-4 text-xs font-bold text-white shadow-sm transition active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed ${
@@ -626,7 +649,7 @@ export default function TaskDetailPage() {
                       {isCleanAction && !hasCleanupProof && (
                         <p className="flex items-center justify-center gap-1.5 text-center text-[11px] font-medium text-amber-600 dark:text-amber-400">
                           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                          <span>Upload at least 1 cleanup proof photo to proceed</span>
+                          <span>Add at least one cleanup proof photo to proceed</span>
                         </p>
                       )}
                     </div>

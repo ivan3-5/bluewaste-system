@@ -1,4 +1,5 @@
 import "dart:async";
+import "dart:io";
 
 import "package:flutter/material.dart";
 import "package:flutter/services.dart";
@@ -6,6 +7,7 @@ import "package:flutter_riverpod/flutter_riverpod.dart";
 import "package:image_picker/image_picker.dart";
 import "package:intl/intl.dart";
 
+import "../../../core/network/api_exception.dart";
 import "../../../core/theme/app_colors.dart";
 import "../../../core/theme/app_spacing.dart";
 import "../../../core/ui/app_components.dart";
@@ -21,8 +23,6 @@ import "worker_route_screen.dart";
 /// Bumped by the worker shell when a tab is selected so the (kept-alive)
 /// tasks tab reloads instead of showing stale data.
 final workerTasksRefreshProvider = StateProvider<int>((ref) => 0);
-
-const int _maxCleanupPhotos = 5;
 
 class WorkerTasksScreen extends ConsumerStatefulWidget {
   const WorkerTasksScreen({super.key});
@@ -42,6 +42,7 @@ class _WorkerTasksScreenState extends ConsumerState<WorkerTasksScreen>
   String _activeFilter = "all";
   Timer? _timer;
   final Set<String> _uploadingTaskIds = {};
+  final Set<String> _editingTaskIds = {};
 
   @override
   void initState() {
@@ -89,13 +90,10 @@ class _WorkerTasksScreenState extends ConsumerState<WorkerTasksScreen>
   Future<void> _loadTasks() async {
     final request = ++_tasksRequest;
     try {
-      final result = await ref
-          .read(reportServiceProvider)
-          .getAssignedReports(page: 1, limit: 100);
+      final newTasks = await ref.read(offlineServiceProvider).loadWorkerTasks();
 
       if (!mounted || request != _tasksRequest) return;
 
-      final newTasks = result.data;
       if (!_loading && _signature(newTasks) == _signature(_tasks)) return;
 
       setState(() {
@@ -114,13 +112,18 @@ class _WorkerTasksScreenState extends ConsumerState<WorkerTasksScreen>
     await _loadTasks();
   }
 
-  Future<void> _updateStatus(ReportRecord report, String status) async {
+  Future<void> _startCleanup(ReportRecord report) async {
+    if (_uploadingTaskIds.contains(report.id) ||
+        _editingTaskIds.contains(report.id)) {
+      return;
+    }
+    setState(() => _editingTaskIds.add(report.id));
     try {
       await ref
           .read(reportServiceProvider)
           .updateStatus(
             reportId: report.id,
-            status: status,
+            status: "IN_PROGRESS",
             notes: "Updated from Flutter mobile app",
           );
       if (!mounted) return;
@@ -138,9 +141,7 @@ class _WorkerTasksScreenState extends ConsumerState<WorkerTasksScreen>
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  status == "CLEANED"
-                      ? "Task marked as cleaned! Great job."
-                      : "Status updated to ${statusLabels[status] ?? status}.",
+                  "Cleanup started.",
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
               ),
@@ -159,6 +160,8 @@ class _WorkerTasksScreenState extends ConsumerState<WorkerTasksScreen>
     } catch (error) {
       if (!mounted) return;
       _showSnack(error.toString(), error: true);
+    } finally {
+      if (mounted) setState(() => _editingTaskIds.remove(report.id));
     }
   }
 
@@ -192,7 +195,7 @@ class _WorkerTasksScreenState extends ConsumerState<WorkerTasksScreen>
           ],
         ),
         content: Text(
-          "Confirm that \"${task.displayTitle}\" has been completely cleaned and all waste collected properly.",
+          "Confirm that \"${task.displayTitle}\" has been cleaned. Your selected photos will upload before the task is marked as cleaned.",
           style: const TextStyle(
             color: AppColors.mutedForeground,
             fontSize: 14,
@@ -227,8 +230,29 @@ class _WorkerTasksScreenState extends ConsumerState<WorkerTasksScreen>
       ),
     );
 
-    if (confirmed == true) {
-      await _updateStatus(task, "CLEANED");
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _editingTaskIds.add(task.id));
+    try {
+      final pending = await ref.read(offlineServiceProvider).submitCleanup(
+        task.id,
+        hasUploadedProof: task.images.any((image) => image.type == "CLEANUP"),
+      );
+      if (!mounted) return;
+      if (pending == null) {
+        _showSnack("Task marked as cleaned.");
+        ref.invalidate(mySchedulesProvider);
+        ref.invalidate(scheduleDetailProvider);
+        await _refreshAll();
+      } else if (pending.failed) {
+        _showSnack(pending.lastError ?? "Could not complete cleanup. Tap Retry to try again.", error: true);
+      } else {
+        _showSnack("Cleanup saved. Your photos and completion will sync when the server is reachable.");
+      }
+    } catch (error) {
+      if (mounted) _showSnack(error.toString(), error: true);
+    } finally {
+      if (mounted) setState(() => _editingTaskIds.remove(task.id));
     }
   }
 
@@ -273,7 +297,7 @@ class _WorkerTasksScreenState extends ConsumerState<WorkerTasksScreen>
               ),
               const SizedBox(height: 4),
               const Text(
-                "Upload photos showing that the site has been thoroughly cleaned.",
+                "Select photos showing that the site has been thoroughly cleaned.",
                 style: TextStyle(
                   color: AppColors.mutedForeground,
                   fontSize: 13,
@@ -401,13 +425,65 @@ class _WorkerTasksScreenState extends ConsumerState<WorkerTasksScreen>
     );
   }
 
+  Future<void> _removeCleanupPhoto(ReportRecord task, ReportImage image) async {
+    if (task.status != "IN_PROGRESS" ||
+        _uploadingTaskIds.contains(task.id) ||
+        _editingTaskIds.contains(task.id)) {
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text("Remove cleanup photo?"),
+        content: const Text("This photo will be removed from the task."),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text("Cancel"),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text("Remove"),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _editingTaskIds.add(task.id));
+    try {
+      await ref
+          .read(reportServiceProvider)
+          .removeCleanupPhoto(reportId: task.id, imageId: image.id);
+      if (!mounted) return;
+      _showSnack("Cleanup photo removed.");
+    } catch (error) {
+      if (!mounted) return;
+      _showSnack(
+        error is ApiException && error.isTimeoutOrNetworkError
+            ? "Connect to the internet and try removing the photo again."
+            : error.toString(),
+        error: true,
+      );
+    } finally {
+      if (mounted) {
+        await _refreshAll();
+        if (mounted) setState(() => _editingTaskIds.remove(task.id));
+      }
+    }
+  }
+
   /// Lets the worker attach 1–5 cleanup photos in total per task.
-  Future<void> _uploadCleanupPhotos(String reportId, int existingCount) async {
-    if (_uploadingTaskIds.contains(reportId)) return;
-    final remaining = _maxCleanupPhotos - existingCount;
+  Future<void> _pickCleanupPhotos(String reportId, int uploadedCount, int draftCount) async {
+    if (_uploadingTaskIds.contains(reportId) ||
+        _editingTaskIds.contains(reportId)) {
+      return;
+    }
+    final remaining = maxCleanupPhotos - uploadedCount - draftCount;
     if (remaining <= 0) {
       _showSnack(
-        "You have reached the limit of $_maxCleanupPhotos cleanup photos.",
+        "You have reached the limit of $maxCleanupPhotos cleanup photos.",
         error: true,
       );
       return;
@@ -427,28 +503,27 @@ class _WorkerTasksScreenState extends ConsumerState<WorkerTasksScreen>
       }
       if (photos.isEmpty || !mounted) return;
 
-      final service = ref.read(offlineServiceProvider);
-      final id = await service.queueCleanupPhotos(
+      await ref.read(offlineServiceProvider).addCleanupDraftPhotos(
         reportId,
         photos.take(remaining).map((photo) => photo.path).toList(),
+        uploadedCount: uploadedCount,
       );
-      await service.syncOfflineReports();
-      final queued = (await service.getQueuedReports()).where((entry) => entry.id == id).firstOrNull;
-      if (!mounted) return;
-      if (queued == null) {
-        HapticFeedback.mediumImpact();
-        _showSnack("Cleanup photos uploaded. You can now mark the task as cleaned.");
-      } else if (queued.failed) {
-        _showSnack(queued.lastError ?? "Could not upload cleanup photos. Tap Retry to try again.", error: true);
-      } else {
-        _showSnack("Cleanup photos saved on this phone. They will upload when the server is reachable.");
-      }
-      await _refreshAll();
     } catch (error) {
       if (!mounted) return;
       _showSnack(error.toString(), error: true);
     } finally {
       if (mounted) setState(() => _uploadingTaskIds.remove(reportId));
+    }
+  }
+
+  Future<void> _removeDraftPhoto(String reportId, String path) async {
+    setState(() => _editingTaskIds.add(reportId));
+    try {
+      await ref.read(offlineServiceProvider).removeCleanupDraftPhoto(reportId, path);
+    } catch (error) {
+      if (mounted) _showSnack(error.toString(), error: true);
+    } finally {
+      if (mounted) setState(() => _editingTaskIds.remove(reportId));
     }
   }
 
@@ -506,13 +581,18 @@ class _WorkerTasksScreenState extends ConsumerState<WorkerTasksScreen>
   @override
   Widget build(BuildContext context) {
     ref.listen<int>(workerTasksRefreshProvider, (_, __) => _loadTasks());
-    ref.listen<int>(reportsSyncedProvider, (_, __) => _refreshAll());
+    ref.listen<int>(reportsSyncedProvider, (_, __) {
+      ref.invalidate(mySchedulesProvider);
+      ref.invalidate(scheduleDetailProvider);
+      _refreshAll();
+    });
 
     if (_loading) {
       return const _TasksSkeletonLoader();
     }
 
     final activeCount = _tasks.where((t) => t.status != "CLEANED").length;
+    final queue = ref.watch(queueSummaryProvider).valueOrNull ?? const QueueSummary();
     final cleanedCount = _tasks.where((t) => t.status == "CLEANED").length;
     final totalCount = _tasks.length;
     final displayTasks = _filteredTasks;
@@ -592,26 +672,42 @@ class _WorkerTasksScreenState extends ConsumerState<WorkerTasksScreen>
                           final reportImages = task.images
                               .where((image) => image.type == "REPORT")
                               .toList();
-                          final cleanupCount = cleanupImages.length;
+                          final draftPhotos = queue.cleanupDrafts[task.id] ?? const <String>[];
+                          final completionQueued = queue.queuedCleanupTaskIds.contains(task.id);
                           final isUploading =
                               _uploadingTaskIds.contains(task.id);
+                          final isBusy =
+                              isUploading || _editingTaskIds.contains(task.id) || completionQueued;
 
                           return _WorkerTaskCard(
                             key: ValueKey(task.id),
                             task: task,
                             reportImages: reportImages,
                             cleanupImages: cleanupImages,
-                            cleanupCount: cleanupCount,
+                            draftPhotos: draftPhotos,
+                            completionQueued: completionQueued,
                             isUploading: isUploading,
                             dateFormat: _dateFormat,
                             onNavigate: () => _openRouteMap(task),
-                            onUploadPhotos: () => _uploadCleanupPhotos(
-                              task.id,
-                              cleanupCount,
-                            ),
-                            onStartCleanup: () =>
-                                _updateStatus(task, "IN_PROGRESS"),
-                            onMarkCleaned: () => _confirmMarkCleaned(task),
+                            onPickPhotos: isBusy
+                                ? null
+                                : () => _pickCleanupPhotos(
+                                    task.id,
+                                    cleanupImages.length,
+                                    draftPhotos.length,
+                                  ),
+                            onStartCleanup: isBusy
+                                ? null
+                                : () => _startCleanup(task),
+                            onMarkCleaned: isBusy
+                                ? null
+                                : () => _confirmMarkCleaned(task),
+                            onRemovePhoto: isBusy
+                                ? null
+                                : (image) => _removeCleanupPhoto(task, image),
+                            onRemoveDraftPhoto: isBusy
+                                ? null
+                                : (path) => _removeDraftPhoto(task.id, path),
                             onOpenViewer: _openImageViewer,
                           );
                         },
@@ -813,26 +909,32 @@ class _WorkerTaskCard extends StatelessWidget {
     required this.task,
     required this.reportImages,
     required this.cleanupImages,
-    required this.cleanupCount,
+    required this.draftPhotos,
+    required this.completionQueued,
     required this.isUploading,
     required this.dateFormat,
     required this.onNavigate,
-    required this.onUploadPhotos,
+    required this.onPickPhotos,
     required this.onStartCleanup,
     required this.onMarkCleaned,
+    required this.onRemovePhoto,
+    required this.onRemoveDraftPhoto,
     required this.onOpenViewer,
   });
 
   final ReportRecord task;
   final List<ReportImage> reportImages;
   final List<ReportImage> cleanupImages;
-  final int cleanupCount;
+  final List<String> draftPhotos;
+  final bool completionQueued;
   final bool isUploading;
   final DateFormat dateFormat;
   final VoidCallback onNavigate;
-  final VoidCallback onUploadPhotos;
-  final VoidCallback onStartCleanup;
-  final VoidCallback onMarkCleaned;
+  final VoidCallback? onPickPhotos;
+  final VoidCallback? onStartCleanup;
+  final VoidCallback? onMarkCleaned;
+  final ValueChanged<ReportImage>? onRemovePhoto;
+  final ValueChanged<String>? onRemoveDraftPhoto;
   final void Function(List<ReportImage> images, int initialIndex, String title)
       onOpenViewer;
 
@@ -894,7 +996,8 @@ class _WorkerTaskCard extends StatelessWidget {
     final isInProgress = status == "IN_PROGRESS";
     final isPendingStart =
         status == "VERIFIED" || status == "CLEANUP_SCHEDULED";
-    final hasNoCleanupPhotos = isInProgress && cleanupCount == 0;
+    final cleanupCount = cleanupImages.length + draftPhotos.length;
+    final hasNoCleanupPhotos = isInProgress && cleanupCount == 0 && !completionQueued;
     final hasCleanupPhotos = isInProgress && cleanupCount > 0;
 
     final statusColor = AppColors.statusColor(status);
@@ -1329,9 +1432,11 @@ class _WorkerTaskCard extends StatelessWidget {
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            hasNoCleanupPhotos
+                            completionQueued
+                                ? "Cleanup saved for sync"
+                                : hasNoCleanupPhotos
                                 ? "1+ proof photo required to mark cleaned"
-                                : "Cleanup Proof ($cleanupCount/$_maxCleanupPhotos photos)",
+                                : "Cleanup Proof ($cleanupCount/$maxCleanupPhotos photos)",
                             style: TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w600,
@@ -1343,7 +1448,7 @@ class _WorkerTaskCard extends StatelessWidget {
                         ),
                         if (hasNoCleanupPhotos)
                           InkWell(
-                            onTap: onUploadPhotos,
+                            onTap: onPickPhotos,
                             borderRadius: BorderRadius.circular(6),
                             child: Container(
                               padding: const EdgeInsets.symmetric(
@@ -1399,17 +1504,36 @@ class _WorkerTaskCard extends StatelessWidget {
                                 separatorBuilder: (_, __) =>
                                     const SizedBox(width: 6),
                                 itemBuilder: (context, idx) {
-                                  final img = cleanupImages[idx];
-                                  return GestureDetector(
-                                    onTap: () => onOpenViewer(
-                                      cleanupImages,
-                                      idx,
-                                      "Cleanup Proof",
-                                    ),
+                                  final uploaded = idx < cleanupImages.length
+                                      ? cleanupImages[idx]
+                                      : null;
+                                  final draftPath = uploaded == null
+                                      ? draftPhotos[idx - cleanupImages.length]
+                                      : null;
+                                  final ImageProvider photo = draftPath == null
+                                      ? NetworkImage(uploaded!.imageUrl)
+                                      : FileImage(File(draftPath));
+                                  final VoidCallback? removePhoto = draftPath != null
+                                      ? onRemoveDraftPhoto == null
+                                          ? null
+                                          : () => onRemoveDraftPhoto!(draftPath)
+                                      : onRemovePhoto == null
+                                          ? null
+                                          : () => onRemovePhoto!(uploaded!);
+                                  final thumbnail = GestureDetector(
+                                    onTap: draftPath == null
+                                        ? () => onOpenViewer(cleanupImages, idx, "Cleanup Proof")
+                                        : () => showDialog<void>(
+                                            context: context,
+                                            builder: (_) => Dialog(child: Image(image: photo)),
+                                          ),
                                     child: ClipRRect(
                                       borderRadius: BorderRadius.circular(6),
-                                      child: Image.network(
-                                        img.imageUrl,
+                                      child: Image(
+                                        image: photo,
+                                        semanticLabel: draftPath == null
+                                            ? "Uploaded cleanup photo"
+                                            : "Selected cleanup photo",
                                         width: 44,
                                         height: 44,
                                         fit: BoxFit.cover,
@@ -1427,13 +1551,26 @@ class _WorkerTaskCard extends StatelessWidget {
                                       ),
                                     ),
                                   );
+                                  return Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      thumbnail,
+                                      IconButton(
+                                        tooltip:
+                                            "Remove cleanup photo ${idx + 1}",
+                                        onPressed: removePhoto,
+                                        icon: const Icon(Icons.close),
+                                        color: AppColors.destructive,
+                                      ),
+                                    ],
+                                  );
                                 },
                               ),
                             ),
-                            if (cleanupCount < _maxCleanupPhotos) ...[
+                            if (!completionQueued && cleanupCount < maxCleanupPhotos) ...[
                               const SizedBox(width: 6),
                               InkWell(
-                                onTap: onUploadPhotos,
+                                onTap: onPickPhotos,
                                 borderRadius: BorderRadius.circular(6),
                                 child: Container(
                                   width: 44,
@@ -1466,6 +1603,13 @@ class _WorkerTaskCard extends StatelessWidget {
                             ],
                           ],
                         ),
+                      ),
+                    ],
+                    if (draftPhotos.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        "${draftPhotos.length} selected. Photos upload when you mark the task as cleaned.",
+                        style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ],
                   ],
@@ -1569,7 +1713,7 @@ class _WorkerTaskCard extends StatelessWidget {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
                                     content: const Text(
-                                      "Please upload at least 1 cleanup proof photo before completing this task.",
+                                      "Add at least one cleanup proof photo before completing this task.",
                                     ),
                                     backgroundColor: AppColors.warning,
                                     behavior: SnackBarBehavior.floating,
@@ -1601,7 +1745,9 @@ class _WorkerTaskCard extends StatelessWidget {
                           : FilledButton.icon(
                               onPressed: onMarkCleaned,
                               icon: const Icon(Icons.task_alt_rounded, size: 16),
-                              label: const Text("Mark Cleaned ✓"),
+                              label: Text(
+                                completionQueued ? "Sync pending" : "Mark Cleaned",
+                              ),
                               style: FilledButton.styleFrom(
                                 backgroundColor: AppColors.success,
                                 foregroundColor: Colors.white,

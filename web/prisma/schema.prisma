@@ -188,6 +188,7 @@ model Report {
   cleanupSchedule   CleanupSchedule? @relation(fields: [cleanupScheduleId], references: [id], onDelete: SetNull)
 
   images        ReportImage[]
+  removedCleanupPhotos RemovedCleanupPhoto[]
   statusHistory StatusHistory[]
   notifications Notification[]
 
@@ -205,6 +206,14 @@ model Report {
   @@index([isDeleted, isSpam, createdAt])
   @@index([isDeleted, isSpam, spamMarkedAt])
   @@index([aiImageHash])
+}
+
+model RemovedCleanupPhoto {
+  id       String @id
+  reportId String
+  report   Report @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([reportId])
 }
 
 model ReportImage {

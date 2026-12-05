@@ -257,6 +257,19 @@ class ReportService {
     }
   }
 
+  Future<void> removeCleanupPhoto({
+    required String reportId,
+    required String imageId,
+  }) async {
+    try {
+      await _dio.delete<void>(
+        "/reports/${Uri.encodeComponent(reportId)}/images/${Uri.encodeComponent(imageId)}",
+      );
+    } on DioException catch (error) {
+      throw ApiException.fromDioError(error);
+    }
+  }
+
   Future<PaginatedData<ReportRecord>> getMyReports({
     int page = 1,
     int limit = 20,

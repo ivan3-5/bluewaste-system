@@ -1,5 +1,5 @@
 import prisma from "../config/database";
-import { ReportStatus, WasteCategory, Prisma, Role, NotificationType, Severity, AnalysisStatus } from "@prisma/client";
+import { ImageType, ReportStatus, WasteCategory, Prisma, Role, NotificationType, Severity, AnalysisStatus } from "@prisma/client";
 import { getPaginationParams, buildPaginatedResponse } from "../utils/pagination";
 import { NotificationService } from "./notification.service";
 import { GeoCache } from "../utils/geo-cache";
@@ -9,6 +9,7 @@ import { ReportSpamService } from "./report-spam.service";
 import { ReportDedupService } from "./report-dedup.service";
 import { ReportingZoneService, OUTSIDE_ZONE_MESSAGE } from "./reportingZone.service";
 import { ScheduleService } from "./schedule.service";
+import { CLEANED_TASK_LOCKED, CLEANUP_PROOF_REQUIRED, CLEANUP_TASK_NOT_IN_PROGRESS } from "../utils/http";
 
 type Viewer = {
   id: string;
@@ -333,25 +334,44 @@ export class ReportCrudService {
     status: ReportStatus,
     changedById: string,
     notes?: string,
+    changedByRole?: string,
   ) {
-    const report = await prisma.report.findFirst({
-      where: { id: reportId, isDeleted: false, isSpam: false },
-    });
+    const { report, updatedReport } = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Report" WHERE id = ${reportId} FOR UPDATE`;
+      const report = await tx.report.findFirst({
+        where: { id: reportId, isDeleted: false, isSpam: false },
+      });
+      if (!report) throw new Error("Report not found");
 
-    if (!report) {
-      throw new Error("Report not found");
-    }
+      if (changedByRole === Role.FIELD_WORKER) {
+        if (report.assignedToId !== changedById && !await tx.reportWorker.findUnique({
+          where: { reportId_workerId: { reportId, workerId: changedById } },
+          select: { id: true },
+        })) throw new Error("Insufficient permissions.");
 
-    const [updatedReport] = await prisma.$transaction([
-      prisma.report.update({
+        if (report.status === ReportStatus.CLEANED) {
+          if (status !== ReportStatus.CLEANED) throw new Error(CLEANED_TASK_LOCKED);
+          return { report, updatedReport: null };
+        }
+        if (status === ReportStatus.CLEANED) {
+          if (report.status !== ReportStatus.IN_PROGRESS) throw new Error(CLEANUP_TASK_NOT_IN_PROGRESS);
+          const proof = await tx.reportImage.findFirst({
+            where: { reportId, type: ImageType.CLEANUP },
+            select: { id: true },
+          });
+          if (!proof) throw new Error(CLEANUP_PROOF_REQUIRED);
+        }
+      }
+
+      const updatedReport = await tx.report.update({
         where: { id: reportId },
         data: { status },
         include: {
           reporter: { select: { id: true, firstName: true, lastName: true } },
           images: { take: 1 },
         },
-      }),
-      prisma.statusHistory.create({
+      });
+      await tx.statusHistory.create({
         data: {
           reportId,
           previousStatus: report.status,
@@ -359,8 +379,11 @@ export class ReportCrudService {
           changedById,
           notes,
         },
-      }),
-    ]);
+      });
+      return { report, updatedReport };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+
+    if (!updatedReport) return { report: sanitizeReportForPrivacy(report), changed: false };
 
     if (report.reporterId) {
       await NotificationService.create({
@@ -451,7 +474,7 @@ export class ReportCrudService {
 
     // Clear geo responses after the incident and sibling statuses have synced.
     await GeoCache.invalidateAll();
-    return sanitizeReportForPrivacy(updatedReport);
+    return { report: sanitizeReportForPrivacy(updatedReport), changed: true };
   }
 
   static async getReports(filters: {

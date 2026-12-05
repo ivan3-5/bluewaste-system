@@ -197,11 +197,6 @@
       transform: scale(0.97);
     }
 
-    .btn-resolve.resolved {
-      background: #94a3b8;
-      cursor: default;
-    }
-
     /* ── Floating Controls ── */
     #recenter-btn {
       position: absolute;
@@ -351,7 +346,6 @@
 
   let map = null;
   let activeBounds = null;
-  const resolvedIds = new Set();
 
   function ensureMap() {
     if (map) return;
@@ -422,11 +416,9 @@
           ${catLabel ? `<div class="popup-category">${catLabel}</div>` : ''}
           <div class="popup-coords">${wp.lat.toFixed(5)}, ${wp.lng.toFixed(5)}</div>
           <div class="popup-divider"></div>
-          <button class="btn-resolve ${resolvedIds.has(wp.id) ? 'resolved' : ''}"
-                  onclick="markResolved('${wp.id}', this)"
-                  ${resolvedIds.has(wp.id) ? 'disabled' : ''}>
-            ${resolvedIds.has(wp.id) ? '✓ Resolved' : 'Mark as Resolved'}
-          </button>
+          ${wp.status === 'IN_PROGRESS' ? `
+            <button class="btn-resolve" onclick="markCleaned('${wp.id}')">Mark as Cleaned</button>
+          ` : ''}
         </div>
       `;
 
@@ -476,14 +468,8 @@
     }
   }
 
-  function markResolved(reportId, btn) {
-    if (!reportId || resolvedIds.has(reportId)) return;
-
-    resolvedIds.add(reportId);
-    btn.textContent = '✓ Resolved';
-    btn.disabled = true;
-    btn.classList.add('resolved');
-
+  function markCleaned(reportId) {
+    if (!reportId) return;
     try {
       RouteChannel.postMessage(reportId);
     } catch (e) {

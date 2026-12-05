@@ -10,6 +10,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
+import '../data/offline_service.dart';
 import '../data/report_service.dart';
 import '../domain/report_models.dart';
 import '../domain/report_map_date_range.dart';
@@ -47,6 +48,7 @@ class _WorkerRouteScreenState extends ConsumerState<WorkerRouteScreen> {
 
   // Prevent re-injecting if already sent to the map
   bool _routeInjected = false;
+  bool _confirmingCleanup = false;
 
   // ── Lifecycle ───────────────────────────────────────────────────────────────
   @override
@@ -62,7 +64,7 @@ class _WorkerRouteScreenState extends ConsumerState<WorkerRouteScreen> {
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..addJavaScriptChannel(
         'RouteChannel',
-        onMessageReceived: _onMarkResolved,
+        onMessageReceived: _onMarkCleaned,
       )
       ..setNavigationDelegate(
         NavigationDelegate(
@@ -294,6 +296,7 @@ class _WorkerRouteScreenState extends ConsumerState<WorkerRouteScreen> {
           'id':       _sortedReports[i].id,
           'title':    _sortedReports[i].title,
           'category': _sortedReports[i].category,
+          'status':   _sortedReports[i].status,
         },
     ];
 
@@ -302,28 +305,47 @@ class _WorkerRouteScreenState extends ConsumerState<WorkerRouteScreen> {
   }
 
   // ── JavascriptChannel callback ───────────────────────────────────────────────
-  Future<void> _onMarkResolved(JavaScriptMessage message) async {
-    final reportId = message.message.trim();
-    if (reportId.isEmpty) return;
+  Future<void> _onMarkCleaned(JavaScriptMessage message) async {
+    if (_confirmingCleanup) return;
+    final task = _sortedReports.where((item) => item.id == message.message).firstOrNull;
+    if (task == null || task.status != 'IN_PROGRESS') return;
 
+    _confirmingCleanup = true;
     try {
-      await ref.read(reportServiceProvider).updateStatus(
-            reportId: reportId,
-            status:   'CLEANED',
-            notes:    'Marked as resolved via Worker Route Map',
-          );
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Mark as Cleaned?'),
+          content: const Text('Any photos selected for this task in Tasks will upload before completion.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Mark as Cleaned'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
 
+      final pending = await ref.read(offlineServiceProvider).submitCleanup(
+        task.id,
+        hasUploadedProof: task.images.any((image) => image.type == 'CLEANUP'),
+      );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: const Row(
-            children: [
-              Icon(Icons.check_circle_outline, color: Colors.white, size: 18),
-              SizedBox(width: 8),
-              Text('Report marked as resolved ✓'),
-            ],
+          content: Text(
+            pending == null
+                ? 'Task marked as cleaned.'
+                : pending.failed
+                    ? pending.lastError ?? 'Could not complete cleanup. Retry from Tasks.'
+                    : 'Cleanup saved. It will sync when the server is reachable.',
           ),
-          backgroundColor: AppColors.success,
+          backgroundColor: pending?.failed == true ? AppColors.destructive : AppColors.success,
           behavior:         SnackBarBehavior.floating,
           shape:            RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(10),
@@ -333,10 +355,7 @@ class _WorkerRouteScreenState extends ConsumerState<WorkerRouteScreen> {
         ),
       );
 
-      // Refresh route data so resolved report is removed
-      _dataReady     = false;
-      _routeInjected = false;
-      await _loadData();
+      if (pending == null && widget.targetReport != null) Navigator.of(context).pop();
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -350,12 +369,17 @@ class _WorkerRouteScreenState extends ConsumerState<WorkerRouteScreen> {
           margin: const EdgeInsets.all(AppSpacing.md),
         ),
       );
+    } finally {
+      _confirmingCleanup = false;
     }
   }
 
   // ── Build ────────────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(reportsSyncedProvider, (_, __) {
+      if (widget.targetReport == null) _loadData();
+    });
     return Stack(
       children: [
         // WebView (always mounted so it can pre-load)

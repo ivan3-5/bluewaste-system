@@ -45,7 +45,7 @@ vi.mock('../../src/services/report-crud.service', () => ({
     assignWorker: vi.fn().mockResolvedValue({ id: 'report-123' }),
     updateStatus: vi.fn().mockImplementation((id) => {
       if (id === 'non-existent') throw new Error("Report not found")
-      return { id: 'report-123' }
+      return { report: { id: 'report-123' }, changed: true }
     })
   }
 }))
