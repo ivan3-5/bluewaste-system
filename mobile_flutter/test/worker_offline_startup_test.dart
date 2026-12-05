@@ -5,6 +5,7 @@ import "package:bluewaste_mobile_flutter/src/core/providers.dart";
 import "package:bluewaste_mobile_flutter/src/core/storage/session_storage.dart";
 import "package:bluewaste_mobile_flutter/src/core/ui/shared_widgets.dart";
 import "package:bluewaste_mobile_flutter/src/features/notifications/data/notification_service.dart";
+import "package:bluewaste_mobile_flutter/src/features/notifications/domain/app_notification.dart";
 import "package:bluewaste_mobile_flutter/src/features/reports/data/offline_service.dart";
 import "package:dio/dio.dart";
 import "package:flutter/material.dart";
@@ -33,7 +34,7 @@ class _Notifications extends NotificationService {
   _Notifications(super.dio);
 
   @override
-  Stream<String?> watchNotificationChanges() => const Stream.empty();
+  Stream<AppNotification> watchNotifications() => const Stream.empty();
 }
 
 class _TestWebView extends WebViewPlatform {
