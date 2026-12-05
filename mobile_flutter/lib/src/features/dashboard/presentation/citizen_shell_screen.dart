@@ -1,7 +1,6 @@
 import "package:flutter/material.dart";
 import "package:flutter/services.dart";
 import "package:flutter_riverpod/flutter_riverpod.dart";
-import "package:shared_preferences/shared_preferences.dart";
 
 import "../../../core/theme/app_colors.dart";
 import "../../../core/theme/app_spacing.dart";
@@ -24,18 +23,6 @@ class CitizenShellScreen extends ConsumerStatefulWidget {
 
 class _CitizenShellScreenState extends ConsumerState<CitizenShellScreen> {
   int _index = 0;
-  int _homeTapCount = 0;
-  int _lastHomeTapMs = 0;
-  // Cached to avoid async getInstance() on every tab tap (issue #18).
-  SharedPreferences? _prefs;
-
-  @override
-  void initState() {
-    super.initState();
-    // Load prefs eagerly so the demo toggle is available immediately.
-    SharedPreferences.getInstance().then((p) => _prefs = p);
-  }
-
 
   @override
   Widget build(BuildContext context) {
@@ -143,34 +130,7 @@ class _CitizenShellScreenState extends ConsumerState<CitizenShellScreen> {
               labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
               animationDuration: const Duration(milliseconds: 300),
               selectedIndex: _index,
-              onDestinationSelected: (value) async {
-                final now = DateTime.now().millisecondsSinceEpoch;
-                if (value == 0) {
-                  if (now - _lastHomeTapMs < 1500) {
-                    _homeTapCount += 1;
-                  } else {
-                    _homeTapCount = 1;
-                  }
-                  _lastHomeTapMs = now;
-
-                  if (_homeTapCount >= 2) {
-                    try {
-                      final prefs = _prefs ?? await SharedPreferences.getInstance();
-                      final current = prefs.getBool('demo_mode') ?? false;
-                      final next = !current;
-                      await prefs.setBool('demo_mode', next);
-                      if (next) {
-                        await prefs.setInt('demo_counter', 1);
-                      }
-                    } catch (e) {
-                      // ignore storage errors — keep toggle silent
-                    }
-                    _homeTapCount = 0;
-                  }
-                }
-
-                setState(() => _index = value);
-              },
+              onDestinationSelected: (value) => setState(() => _index = value),
               destinations: [
                 const NavigationDestination(
                   icon: Icon(Icons.home_outlined),

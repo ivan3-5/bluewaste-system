@@ -21,6 +21,19 @@ class NotificationsScreen extends ConsumerStatefulWidget {
 class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
   _NotificationFilter _activeFilter = _NotificationFilter.all;
 
+  Future<void> _setReadStatus(AppNotification notification, bool isRead) async {
+    final updated = await ref
+        .read(notificationsListProvider.notifier)
+        .setReadStatus(notification.id, isRead: isRead);
+    if (!updated && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Could not update the notification. Try again."),
+        ),
+      );
+    }
+  }
+
   String _timeAgo(DateTime date) {
     final now = DateTime.now();
     final difference = now.difference(date);
@@ -178,11 +191,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                                     timeAgo: _timeAgo(notification.createdAt),
                                     onTap: () {
                                       if (!notification.isRead) {
-                                        ref
-                                            .read(
-                                                notificationsListProvider
-                                                    .notifier)
-                                            .markAsRead(notification.id);
+                                        _setReadStatus(notification, true);
                                       }
                                       _showNotificationDetail(
                                         context,
@@ -190,15 +199,10 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                                         config,
                                       );
                                     },
-                                    onMarkRead: !notification.isRead
-                                        ? () {
-                                            ref
-                                                .read(
-                                                    notificationsListProvider
-                                                        .notifier)
-                                                .markAsRead(notification.id);
-                                          }
-                                        : null,
+                                    onToggleReadStatus: () => _setReadStatus(
+                                      notification,
+                                      !notification.isRead,
+                                    ),
                                   );
                                 },
                               ),
@@ -445,14 +449,14 @@ class _NotificationCard extends StatelessWidget {
     required this.config,
     required this.timeAgo,
     required this.onTap,
-    this.onMarkRead,
+    required this.onToggleReadStatus,
   });
 
   final AppNotification notification;
   final _NotificationTypeConfig config;
   final String timeAgo;
   final VoidCallback onTap;
-  final VoidCallback? onMarkRead;
+  final VoidCallback onToggleReadStatus;
 
   @override
   Widget build(BuildContext context) {
@@ -581,32 +585,23 @@ class _NotificationCard extends StatelessWidget {
                                         ),
                                       ],
                                     ),
-                                    if (isUnread) ...[
-                                      const SizedBox(width: 6),
-                                      InkResponse(
-                                        onTap: onMarkRead,
-                                        radius: 12,
-                                        child: Tooltip(
-                                          message: "Mark as read",
-                                          child: Container(
-                                            width: 8,
-                                            height: 8,
-                                            decoration: BoxDecoration(
-                                              color: AppColors.primary,
-                                              shape: BoxShape.circle,
-                                              boxShadow: [
-                                                BoxShadow(
-                                                  color: AppColors.primary
-                                                      .withValues(alpha: 0.35),
-                                                  blurRadius: 4,
-                                                  spreadRadius: 1,
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ),
+                                    const SizedBox(width: 6),
+                                    IconButton(
+                                      onPressed: onToggleReadStatus,
+                                      tooltip: isUnread
+                                          ? "Mark as read"
+                                          : "Mark as unread",
+                                      icon: Icon(
+                                        isUnread
+                                            ? Icons.mark_email_read_outlined
+                                            : Icons.mark_email_unread_outlined,
+                                        color: isUnread
+                                            ? AppColors.primary
+                                            : AppColors.mutedForeground,
                                       ),
-                                    ],
+                                      iconSize: 18,
+                                      visualDensity: VisualDensity.compact,
+                                    ),
                                   ],
                                 ),
                                 const SizedBox(height: 6),

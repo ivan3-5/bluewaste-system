@@ -14,7 +14,7 @@ class NotificationService {
 
   final Dio _dio;
 
-  Stream<AppNotification> watchNotifications() async* {
+  Stream<String?> watchNotificationChanges() async* {
     while (true) {
       final cancelToken = CancelToken();
       try {
@@ -29,15 +29,20 @@ class NotificationService {
         final body = response.data;
         if (body == null) throw StateError("Notification stream was empty");
 
-        await for (final line in body.stream
-            .cast<List<int>>()
-            .transform(utf8.decoder)
-            .transform(const LineSplitter())) {
+        await for (final line
+            in body.stream
+                .cast<List<int>>()
+                .transform(utf8.decoder)
+                .transform(const LineSplitter())) {
+          if (line == ": notifications-changed") {
+            yield null;
+            continue;
+          }
           if (!line.startsWith("data: ")) continue;
           try {
             final data = jsonDecode(line.substring(6));
-            if (data is Map<String, dynamic>) {
-              yield AppNotification.fromJson(data);
+            if (data is Map<String, dynamic> && data["id"] is String) {
+              yield data["id"] as String;
             }
           } on FormatException {
             // Ignore malformed events without interrupting the connection.
@@ -60,10 +65,7 @@ class NotificationService {
     try {
       final response = await _dio.get<Map<String, dynamic>>(
         "/notifications",
-        queryParameters: {
-          "page": page,
-          "limit": limit,
-        },
+        queryParameters: {"page": page, "limit": limit},
       );
 
       return parsePaginatedData<AppNotification>(
@@ -75,9 +77,13 @@ class NotificationService {
     }
   }
 
-  Future<void> markAsRead(String notificationId) async {
+  Future<void> setReadStatus(
+    String notificationId, {
+    required bool isRead,
+  }) async {
     try {
-      await _dio.put<void>("/notifications/$notificationId/read");
+      final action = isRead ? "read" : "unread";
+      await _dio.put<void>("/notifications/$notificationId/$action");
     } on DioException catch (error) {
       throw ApiException.fromDioError(error);
     }
