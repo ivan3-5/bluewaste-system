@@ -198,6 +198,8 @@ export function useAssignWorker() {
   });
 }
 
+const cleanupUploadIds = new WeakMap<File, string>();
+
 export function useUploadReportImages() {
   const queryClient = useQueryClient();
 
@@ -221,6 +223,11 @@ export function useUploadReportImages() {
         const formData = new FormData();
         formData.append("images", file);
         formData.append("type", type);
+        if (type === "CLEANUP") {
+          const uploadId = cleanupUploadIds.get(file) ?? crypto.randomUUID();
+          cleanupUploadIds.set(file, uploadId);
+          formData.append("clientUploadId", uploadId);
+        }
         const { data } = await api.post<ReportImage[]>(
           `/reports/${reportId}/images`, formData,
           { headers: { "Content-Type": "multipart/form-data" } },
@@ -240,6 +247,25 @@ export function useUploadReportImages() {
         void queryClient.invalidateQueries({ queryKey: ["my-reports"] });
       }
     },
+  });
+}
+
+export function useRemoveCleanupPhoto() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async ({ reportId, imageId }: { reportId: string; imageId: string }) => {
+      await api.delete(`/reports/${reportId}/images/${imageId}`);
+    },
+    onSuccess: async (_data, { reportId, imageId }) => {
+      await queryClient.cancelQueries({ queryKey: ["report", reportId] });
+      queryClient.setQueryData<Report>(["report", reportId], (report) =>
+        report && { ...report, images: report.images?.filter((image) => image.id !== imageId) },
+      );
+      void queryClient.invalidateQueries({ queryKey: ["assigned-reports"] });
+    },
+    onSettled: (_data, _error, { reportId }) =>
+      queryClient.invalidateQueries({ queryKey: ["report", reportId] }),
   });
 }
 

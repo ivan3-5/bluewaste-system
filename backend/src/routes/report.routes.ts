@@ -102,6 +102,12 @@ router.post(
   validateUploadedImages,
   ReportController.addImages,
 );
+router.delete(
+  "/:id/images/:imageId",
+  authenticate,
+  authorize("FIELD_WORKER"),
+  ReportController.removeCleanupPhoto,
+);
 
 // Admin spam restore and delete
 router.put(

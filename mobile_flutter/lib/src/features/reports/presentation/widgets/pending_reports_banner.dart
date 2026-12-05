@@ -43,7 +43,7 @@ class _PendingReportsBannerState extends ConsumerState<PendingReportsBanner> {
       } else if (result.uploaded > 0 && result.remaining + result.failed == 0) {
         _toast(
           widget.cleanupPhotos
-              ? "Cleanup photos uploaded."
+              ? "Cleanup changes synced."
               : result.uploaded == 1
                   ? "Report uploaded and confirmed on the server."
                   : "${result.uploaded} reports uploaded and confirmed on the server.",
@@ -74,10 +74,10 @@ class _PendingReportsBannerState extends ConsumerState<PendingReportsBanner> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(widget.cleanupPhotos ? "Discard pending cleanup photos?" : "Discard failed reports?"),
+        title: Text(widget.cleanupPhotos ? "Discard failed cleanup submissions?" : "Discard failed reports?"),
         content: Text(
           widget.cleanupPhotos
-              ? "Saved cleanup photos will be removed from this phone. Photos already uploaded stay on the task."
+              ? "Saved cleanup changes and photos will be removed from this phone. Photos already uploaded stay on the task."
               : "These reports and their photos will be deleted from this phone and will not be uploaded.",
         ),
         actions: [
@@ -110,7 +110,7 @@ class _PendingReportsBannerState extends ConsumerState<PendingReportsBanner> {
     final hasFailed = summary.failed > 0;
     final accent = hasFailed ? AppColors.destructive : AppColors.warning;
     final title = widget.cleanupPhotos
-        ? (hasFailed ? "Cleanup photo upload failed" : "Cleanup photos waiting to upload")
+        ? (hasFailed ? "Cleanup sync failed" : "Cleanup changes waiting to sync")
         : hasFailed
         ? (summary.failed == 1
               ? "1 report couldn't upload"

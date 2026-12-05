@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prismaMock } from "../../src/__mocks__/prisma";
 import { CloudinaryService } from "../../src/services/cloudinary.service";
 import { ReportAnalysisService } from "../../src/services/report-analysis.service";
-import { REPORT_PHOTO_LIMIT_MESSAGE, ReportImageService } from "../../src/services/report-image.service";
+import { ReportCrudService } from "../../src/services/report-crud.service";
+import { CLEANED_TASK_LOCKED, CLEANUP_PROOF_REQUIRED, CLEANUP_TASK_NOT_IN_PROGRESS } from "../../src/utils/http";
+import { CLEANUP_PHOTO_LOCKED, CLEANUP_PHOTO_NOT_FOUND, REPORT_PHOTO_LIMIT_MESSAGE, ReportImageService } from "../../src/services/report-image.service";
 
 vi.mock("../../src/services/cloudinary.service", () => ({
   CloudinaryService: { uploadImage: vi.fn(), deleteImage: vi.fn() },
@@ -15,7 +17,10 @@ const worker = { id: "worker", role: "FIELD_WORKER" };
 const file = { buffer: Buffer.from("photo") } as Express.Multer.File;
 
 beforeEach(() => {
-  prismaMock.report.findUnique.mockResolvedValue({ id: "report", reporterId: "citizen", assignedToId: worker.id } as never);
+  prismaMock.report.findUnique.mockResolvedValue({
+    id: "report", reporterId: "citizen", assignedToId: worker.id, status: "IN_PROGRESS",
+  } as never);
+  prismaMock.report.findFirst.mockResolvedValue({ status: "IN_PROGRESS", assignedToId: worker.id } as never);
   prismaMock.$transaction.mockImplementation(async (transaction) => {
     if (typeof transaction !== "function") throw new Error("Expected an interactive transaction");
     return transaction(prismaMock);
@@ -71,5 +76,92 @@ describe("report photos", () => {
     await ReportImageService.addImagesToReport("report", [file], { id: "citizen", role: "CITIZEN" });
 
     expect(ReportAnalysisService.analyzeReport).toHaveBeenCalledWith("report");
+  });
+
+  it("discards a newly uploaded file if the task was completed concurrently", async () => {
+    prismaMock.reportImage.count.mockResolvedValue(0);
+    prismaMock.report.findFirst.mockResolvedValue({ status: "CLEANED" } as never);
+
+    await expect(ReportImageService.addImagesToReport("report", [file], worker, "CLEANUP"))
+      .rejects.toThrow(CLEANUP_TASK_NOT_IN_PROGRESS);
+    expect(prismaMock.reportImage.create).not.toHaveBeenCalled();
+    expect(CloudinaryService.deleteImage).toHaveBeenCalledWith("photo");
+  });
+});
+
+describe("removing cleanup photos", () => {
+  it("removes only cleanup photos from the assigned task and records the removal for retries", async () => {
+    prismaMock.report.findFirst.mockResolvedValue({ status: "IN_PROGRESS" } as never);
+    prismaMock.reportImage.findFirst.mockResolvedValue({ publicId: "cloud-photo" } as never);
+
+    await ReportImageService.removeCleanupPhoto("report", "photo", worker);
+
+    expect(prismaMock.$queryRaw).toHaveBeenCalled();
+    expect(prismaMock.report.findFirst).toHaveBeenCalledWith({
+      where: {
+        id: "report", isDeleted: false, isSpam: false,
+        OR: [{ assignedToId: worker.id }, { assignedWorkers: { some: { workerId: worker.id } } }],
+      },
+      select: { status: true },
+    });
+    expect(prismaMock.reportImage.findFirst).toHaveBeenCalledWith({
+      where: { id: "photo", reportId: "report", type: "CLEANUP" },
+      select: { publicId: true },
+    });
+    expect(prismaMock.removedCleanupPhoto.create).toHaveBeenCalledWith({
+      data: { id: "photo", reportId: "report" },
+    });
+    expect(prismaMock.reportImage.delete).toHaveBeenCalledWith({ where: { id: "photo" } });
+    expect(CloudinaryService.deleteImage).toHaveBeenCalledWith("cloud-photo");
+  });
+
+  it("rejects removal after completion, for an unassigned worker, or for a photo outside cleanup proof", async () => {
+    prismaMock.report.findFirst
+      .mockResolvedValueOnce({ status: "CLEANED" } as never)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ status: "IN_PROGRESS" } as never);
+    prismaMock.reportImage.findFirst.mockResolvedValue(null);
+
+    await expect(ReportImageService.removeCleanupPhoto("report", "photo", worker)).rejects.toThrow(CLEANUP_PHOTO_LOCKED);
+    await expect(ReportImageService.removeCleanupPhoto("report", "photo", worker)).rejects.toThrow("Insufficient permissions.");
+    await expect(ReportImageService.removeCleanupPhoto("report", "photo", worker)).rejects.toThrow(CLEANUP_PHOTO_NOT_FOUND);
+    expect(prismaMock.reportImage.delete).not.toHaveBeenCalled();
+    expect(CloudinaryService.deleteImage).not.toHaveBeenCalled();
+  });
+
+  it("does not recreate a photo on a delayed offline upload retry", async () => {
+    prismaMock.removedCleanupPhoto.findUnique.mockResolvedValue({ id: "photo" } as never);
+
+    await expect(ReportImageService.addImagesToReport("report", [file], worker, "CLEANUP", "queue-0"))
+      .resolves.toEqual([]);
+    expect(CloudinaryService.uploadImage).not.toHaveBeenCalled();
+  });
+
+  it("checks for remaining proof under the report lock before a worker can complete the task", async () => {
+    prismaMock.reportImage.findFirst.mockResolvedValue(null);
+
+    await expect(ReportCrudService.updateStatus("report", "CLEANED", worker.id, undefined, worker.role))
+      .rejects.toThrow(CLEANUP_PROOF_REQUIRED);
+    expect(prismaMock.$queryRaw).toHaveBeenCalled();
+    expect(prismaMock.report.update).not.toHaveBeenCalled();
+  });
+
+  it("prevents a worker from reopening a cleaned task to remove its proof", async () => {
+    prismaMock.report.findFirst.mockResolvedValue({ status: "CLEANED", assignedToId: worker.id } as never);
+
+    await expect(ReportCrudService.updateStatus("report", "IN_PROGRESS", worker.id, undefined, worker.role))
+      .rejects.toThrow(CLEANED_TASK_LOCKED);
+    expect(prismaMock.report.update).not.toHaveBeenCalled();
+  });
+
+  it("acknowledges cleanup completion again without writing a second status history entry", async () => {
+    prismaMock.report.findFirst.mockResolvedValue({
+      id: "report", status: "CLEANED", assignedToId: worker.id,
+    } as never);
+
+    await expect(ReportCrudService.updateStatus("report", "CLEANED", worker.id, undefined, worker.role))
+      .resolves.toMatchObject({ changed: false, report: { id: "report", status: "CLEANED" } });
+    expect(prismaMock.report.update).not.toHaveBeenCalled();
+    expect(prismaMock.statusHistory.create).not.toHaveBeenCalled();
   });
 });

@@ -224,6 +224,7 @@ model Report {
 
   // Related records
   images        ReportImage[]
+  removedCleanupPhotos RemovedCleanupPhoto[]
   statusHistory StatusHistory[]
   notifications Notification[]
 
@@ -244,6 +245,14 @@ model Report {
   @@index([aiImageHash])
 }
 
+
+model RemovedCleanupPhoto {
+  id       String @id
+  reportId String
+  report   Report @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([reportId])
+}
 
 model ReportImage {
   id        String    @id @default(uuid())

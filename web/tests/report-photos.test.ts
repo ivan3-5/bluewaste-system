@@ -36,4 +36,18 @@ describe("web report photo uploads", () => {
     ]);
     expect(onUploaded).toHaveBeenCalledExactlyOnceWith(files[0]);
   });
+
+  it("reuses the cleanup photo upload ID if the first response is lost", async () => {
+    const files = [photo("cleanup.jpg")];
+    mocks.post.mockReset().mockRejectedValueOnce(new Error("Connection lost"))
+      .mockResolvedValueOnce({ data: [] });
+    const request = { reportId: "report", files, type: "CLEANUP" };
+
+    await expect(useUploadReportImages().mutateAsync(request)).rejects.toThrow("Connection lost");
+    await expect(useUploadReportImages().mutateAsync(request)).resolves.toBeUndefined();
+
+    const uploadIds = mocks.post.mock.calls.map(([, body]: [string, FormData]) => body.get("clientUploadId"));
+    expect(uploadIds[0]).toEqual(expect.any(String));
+    expect(uploadIds[1]).toBe(uploadIds[0]);
+  });
 });

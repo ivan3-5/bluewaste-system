@@ -1,3 +1,5 @@
+import "dart:io";
+
 import "package:bluewaste_mobile_flutter/src/app.dart";
 import "package:bluewaste_mobile_flutter/src/core/providers.dart";
 import "package:bluewaste_mobile_flutter/src/core/storage/session_storage.dart";
@@ -9,6 +11,7 @@ import "package:dio/dio.dart";
 import "package:flutter/material.dart";
 import "package:flutter_riverpod/flutter_riverpod.dart";
 import "package:flutter_test/flutter_test.dart";
+import "package:hive/hive.dart";
 // The app uses webview_flutter; its platform interface lets this test run without a native view.
 // ignore: depend_on_referenced_packages
 import "package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart";
@@ -84,6 +87,17 @@ class _TestWebViewWidget extends PlatformWebViewWidget {
 }
 
 void main() {
+  late Directory cacheDirectory;
+  setUp(() async {
+    cacheDirectory = await Directory.systemTemp.createTemp("worker_offline_startup");
+    Hive.init(cacheDirectory.path);
+    await Hive.openBox<String>("worker_tasks");
+  });
+  tearDown(() async {
+    await Hive.close();
+    await cacheDirectory.delete(recursive: true);
+  });
+
   testWidgets("saved worker opens offline and gets the badge after reconnect", (
     tester,
   ) async {

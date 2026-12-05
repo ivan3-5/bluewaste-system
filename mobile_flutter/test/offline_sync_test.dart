@@ -8,6 +8,7 @@ import "package:bluewaste_mobile_flutter/src/features/reports/data/offline_servi
 import "package:bluewaste_mobile_flutter/src/features/reports/data/photo_upload.dart";
 import "package:bluewaste_mobile_flutter/src/features/reports/data/report_service.dart";
 import "package:bluewaste_mobile_flutter/src/features/reports/data/reporting_zones.dart";
+import "package:bluewaste_mobile_flutter/src/features/reports/domain/report_map_date_range.dart";
 import "package:bluewaste_mobile_flutter/src/features/reports/domain/report_models.dart";
 import "package:dio/dio.dart";
 import "package:flutter/services.dart";
@@ -45,7 +46,10 @@ class _Reports extends ReportService {
   var uploads = 0;
   var storedPhotos = 0;
   final cleanupAttempts = <String>[];
+  final cleanupRequests = <String>[];
   bool dropCleanupResponse = false;
+  bool dropStatusResponse = false;
+  bool assignedTasksOffline = false;
 
   ReportRecord get report => ReportRecord.fromJson({
     "id": "report-id",
@@ -78,6 +82,7 @@ class _Reports extends ReportService {
   }) async {
     if (type == "CLEANUP") {
       cleanupAttempts.add(clientUploadId!);
+      cleanupRequests.add("upload");
       if (dropCleanupResponse && cleanupAttempts.length == 2) {
         throw ApiException("Connection lost", isTimeoutOrNetworkError: true);
       }
@@ -89,6 +94,36 @@ class _Reports extends ReportService {
 
   @override
   Future<ReportRecord> getReportById(String reportId) async => report;
+
+  @override
+  Future<ReportRecord> updateStatus({
+    required String reportId,
+    required String status,
+    String? notes,
+  }) async {
+    cleanupRequests.add(status);
+    if (dropStatusResponse) {
+      dropStatusResponse = false;
+      throw ApiException("Connection lost", isTimeoutOrNetworkError: true);
+    }
+    return ReportRecord.fromJson({"id": reportId, "status": status});
+  }
+
+  @override
+  Future<PaginatedData<ReportRecord>> getAssignedReports({
+    int page = 1,
+    int limit = 20,
+    String? status,
+    ReportMapDateWindow? dateWindow,
+  }) async {
+    if (assignedTasksOffline) {
+      throw ApiException("Offline", isTimeoutOrNetworkError: true);
+    }
+    return PaginatedData(
+      data: [report],
+      pagination: const PaginationMeta(page: 1, limit: 100, total: 1, totalPages: 1),
+    );
+  }
 }
 
 void main() {
@@ -303,10 +338,12 @@ void main() {
       final photo = await File(
         "${directory.path}${Platform.pathSeparator}cleanup.png",
       ).writeAsString("photo");
-      final id = await service.queueCleanupPhotos("report-id", [
-        photo.path,
-        photo.path,
-      ]);
+      final id = await service.queueReport(
+        data: {},
+        imagePaths: [photo.path, photo.path],
+        remoteReportId: "report-id",
+        photoType: "CLEANUP",
+      );
       reports.dropCleanupResponse = true;
 
       expect((await service.syncOfflineReports()).offline, isTrue);
@@ -318,9 +355,56 @@ void main() {
       expect((await service.syncOfflineReports()).uploaded, 1);
       expect(reports.cleanupAttempts, ["$id-0", "$id-1", "$id-1"]);
       expect(reports.creates, 0);
+      expect(reports.cleanupRequests, ["upload", "upload", "upload"]);
       expect((await service.queueSummary()).total, 0);
     },
   );
+
+  test("cleanup drafts stay local and editable until the worker submits", () async {
+    final photo = await File("${directory.path}/proof.jpg").writeAsString("photo");
+    await service.addCleanupDraftPhotos("report-id", [photo.path], uploadedCount: 0);
+    await service.addCleanupDraftPhotos("report-id", [photo.path], uploadedCount: 0);
+    await Hive.close();
+
+    final summary = await service.queueSummary();
+    expect(summary.total, 0);
+    final paths = summary.cleanupDrafts["report-id"]!;
+    expect(paths.toSet(), hasLength(2));
+    expect((await service.syncOfflineReports()).uploaded, 0);
+    expect(reports.cleanupRequests, isEmpty);
+
+    await service.removeCleanupDraftPhoto("report-id", paths.first);
+    expect(await File(paths.first).exists(), isFalse);
+    expect(await service.submitCleanup("report-id", hasUploadedProof: false), isNull);
+    expect(reports.cleanupRequests, ["upload", "CLEANED"]);
+    expect(await service.getQueuedReports(), isEmpty);
+  });
+
+  test("retries cleanup completion without repeating accepted uploads", () async {
+    final photo = await File("${directory.path}/proof.jpg").writeAsString("photo");
+    await service.addCleanupDraftPhotos("report-id", [photo.path, photo.path], uploadedCount: 0);
+    reports.dropCleanupResponse = true;
+    reports.dropStatusResponse = true;
+
+    final pending = await service.submitCleanup("report-id", hasUploadedProof: false);
+    expect(pending?.uploadedCount, 1);
+    expect(reports.cleanupRequests, ["upload", "upload"]);
+    expect((await service.queueSummary()).queuedCleanupTaskIds, {"report-id"});
+    await Hive.close();
+
+    expect((await service.syncOfflineReports()).offline, isTrue);
+    expect((await service.getQueuedReports()).single.uploadedCount, 2);
+    expect((await service.syncOfflineReports()).uploaded, 1);
+    expect(reports.cleanupRequests, ["upload", "upload", "upload", "CLEANED", "CLEANED"]);
+    expect(await service.getQueuedReports(), isEmpty);
+  });
+
+  test("previously loaded worker tasks remain available after an offline restart", () async {
+    expect((await service.loadWorkerTasks()).single.id, "report-id");
+    await Hive.close();
+    reports.assignedTasksOffline = true;
+    expect((await service.loadWorkerTasks()).single.id, "report-id");
+  });
 
   test(
     "online submission sends valid photos separately despite a stale offline signal",

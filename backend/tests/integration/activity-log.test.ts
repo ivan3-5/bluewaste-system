@@ -300,6 +300,10 @@ describe("Activity Log Feature", () => {
     });
 
     it("records REPORT_VERIFIED on success and does not record when report is missing", async () => {
+      prismaMock.$transaction.mockImplementation(async (transaction) => {
+        if (typeof transaction !== "function") throw new Error("Expected an interactive transaction");
+        return transaction(prismaMock);
+      });
       prismaMock.report.findFirst.mockResolvedValueOnce(null);
 
       await request(app)
@@ -319,10 +323,7 @@ describe("Activity Log Feature", () => {
         isAnonymous: false,
       };
       prismaMock.report.findFirst.mockResolvedValueOnce(existingReport as never);
-      prismaMock.$transaction.mockResolvedValueOnce([
-        { ...existingReport, status: "VERIFIED" },
-        { id: "sh-1" },
-      ] as never);
+      prismaMock.report.update.mockResolvedValueOnce({ ...existingReport, status: "VERIFIED" } as never);
       prismaMock.report.findUnique.mockResolvedValueOnce({
         incidentId: null,
         cleanupScheduleId: null,

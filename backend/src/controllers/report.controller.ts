@@ -2,7 +2,7 @@ import { Response } from "express";
 import { ReportCrudService } from "../services/report-crud.service";
 import { ReportGeoService } from "../services/report-geo.service";
 import { ReportSpamService } from "../services/report-spam.service";
-import { REPORT_PHOTO_LIMIT_MESSAGE, ReportImageService } from "../services/report-image.service";
+import { CLEANUP_PHOTO_LOCKED, CLEANUP_PHOTO_NOT_FOUND, REPORT_PHOTO_LIMIT_MESSAGE, ReportImageService } from "../services/report-image.service";
 import { ActivityLogService, formatActorName } from "../services/activity-log.service";
 import { AuthRequest } from "../middleware/auth";
 import { handleControllerError, QueryFilters, sendError } from "../utils/http";
@@ -77,12 +77,14 @@ export class ReportController {
   static async updateStatus(req: AuthRequest, res: Response) {
     try {
       const { status, notes } = req.body;
-      const report = await ReportCrudService.updateStatus(
+      const { report, changed } = await ReportCrudService.updateStatus(
         req.params.id,
         status,
         req.user!.id,
         notes,
+        req.user!.role,
       );
+      if (!changed) return res.json(report);
       const action =
         status === "VERIFIED"
           ? "REPORT_VERIFIED"
@@ -269,6 +271,21 @@ export class ReportController {
         return sendError(res, 409, error.message, "REPORT_PHOTO_LIMIT");
       }
       handleControllerError(res, error, "Failed to upload images", "IMAGE_UPLOAD_FAILED");
+    }
+  }
+
+  static async removeCleanupPhoto(req: AuthRequest, res: Response) {
+    try {
+      await ReportImageService.removeCleanupPhoto(req.params.id, req.params.imageId, req.user!);
+      res.status(204).end();
+    } catch (error) {
+      if (error instanceof Error && error.message === CLEANUP_PHOTO_LOCKED) {
+        return sendError(res, 409, error.message, "CLEANUP_PHOTO_LOCKED");
+      }
+      if (error instanceof Error && error.message === CLEANUP_PHOTO_NOT_FOUND) {
+        return sendError(res, 404, error.message, "CLEANUP_PHOTO_NOT_FOUND");
+      }
+      handleControllerError(res, error, "Failed to remove cleanup photo", "CLEANUP_PHOTO_REMOVAL_FAILED");
     }
   }
 
