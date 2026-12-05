@@ -49,7 +49,7 @@ class _WorkerShellScreenState extends ConsumerState<WorkerShellScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final unreadCount = ref.watch(unreadCountProvider).value ?? 0;
+    final unreadCount = ref.watch(unreadCountProvider).valueOrNull ?? 0;
     final user = ref.watch(authControllerProvider).user;
     final pages = <Widget>[
       WorkerHomeScreen(onSelectTab: _setTab),
