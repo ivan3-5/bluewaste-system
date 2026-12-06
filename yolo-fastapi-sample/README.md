@@ -21,19 +21,20 @@ short_description: YOLOv8 waste detection API for BlueWaste system
 
 # BlueWaste YOLO Analyzer
 
-A FastAPI service that analyzes waste images using a two-layer YOLOv8 pipeline.
+A Gradio service that analyzes waste images using a two-layer YOLO pipeline.
+Hugging Face Spaces can run it with ZeroGPU. For local setup, install
+`requirements.txt` and run `python app.py` from this directory.
 
 ## Endpoints
 
 | Endpoint | Method | Description |
 |---|---|---|
-| `/health` | GET | Health check — confirms models are loaded |
-| `/analyze` | POST | **Main endpoint** — 2-layer waste analysis with severity scoring |
-| `/predict` | POST | Full COCO YOLOv8 detection with decision output |
-| `/predict-annotated` | POST | Same as `/predict` but returns an annotated image (base64) |
-| `/detect` | POST | Simplified detection using custom waste model |
+| `/gradio_api/call/analyze` | POST | Submit two-layer waste analysis with severity scoring |
+| `/gradio_api/call/predict` | POST | Submit COCO object detection |
+| `/gradio_api/call/detect` | POST | Submit simplified custom-model detection |
+| `/gradio_api/call/{operation}/{event_id}` | GET | Stream the result for a submitted job |
 
-## `/analyze` Pipeline
+## Analysis pipeline
 
 **Layer 1** — `yolov8n.pt` (COCO): Spam filter — checks if any visible object exists in the image.
 
@@ -55,7 +56,8 @@ detections from a photo graded `SPAM`.
 
 ## Usage
 
-```bash
-curl -X POST "https://ishuualt-bluewaste-yolo26.hf.space/analyze" \
-  -F "image=@your_image.jpg"
-```
+Set `YOLO_API_URL` to the HTTPS Space URL or the full named endpoint on a
+self-hosted Gradio analyzer, such as `http://127.0.0.1:8000/gradio_api/call/analyze`
+for local development. The BlueWaste client submits the image as Gradio
+`FileData`, receives an `event_id`, and reads the result from the matching
+event stream. Use Gradio's browser UI to submit an image interactively.

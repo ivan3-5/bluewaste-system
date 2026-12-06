@@ -66,6 +66,10 @@ web/src/generated/
 coverage/
 .vercel
 
+# Local capstone source documents that contain evaluator credentials
+docs/IT411_FinalProject_Adcan_Allonar_Rebaja.docx
+docs/IT411_FinalProject_Adcan_Allonar_Rebaja.pdf
+
 # ─── Python (yolo-fastapi-sample) ────────────────────────────────────────────
 __pycache__/
 *.pyc

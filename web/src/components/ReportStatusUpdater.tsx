@@ -3,7 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useUpdateReportStatus } from "@/hooks/useReports";
+import { getApiErrorMessage } from "@/lib/apiError";
 import {
   ADMIN_REPORT_STATUS_LABELS,
   type AdminReportStatus,
@@ -59,8 +60,8 @@ export function ReportStatusUpdater({
   onStatusChange?: (nextStatus: AdminReportStatus) => void;
 }) {
   const router = useRouter();
-  const queryClient = useQueryClient();
   const { pushToast } = useLiveNotifications();
+  const { mutateAsync: updateStatus } = useUpdateReportStatus();
   const [status, setStatus] = useState<AdminReportStatus>(initialStatus);
   const [isSaving, setIsSaving] = useState(false);
   const [message, setMessage] = useState("");
@@ -84,16 +85,7 @@ export function ReportStatusUpdater({
     setMessage("");
 
     try {
-      const response = await fetch(`/api/reports/${reportId}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: nextStatus }),
-      });
-
-      const payload = await response.json();
-      if (!response.ok) {
-        throw new Error(payload?.message || "Failed to update status.");
-      }
+      await updateStatus({ id: reportId, status: nextStatus });
 
       const successMsg = `Report status updated to ${ADMIN_REPORT_STATUS_LABELS[nextStatus]}.`;
       setMessage(successMsg);
@@ -106,14 +98,11 @@ export function ReportStatusUpdater({
         isRead: true,
         createdAt: new Date().toISOString(),
       });
-      void queryClient.invalidateQueries({ queryKey: ["reports"] });
-      void queryClient.invalidateQueries({ queryKey: ["report", reportId] });
       router.refresh();
     } catch (error) {
       setStatus(initialStatus);
       onStatusChange?.(initialStatus);
-      const errorMsg =
-        error instanceof Error ? error.message : "Failed to update status.";
+      const errorMsg = getApiErrorMessage(error, "Failed to update status.");
       setMessage(errorMsg);
       pushToast({
         id: `status-err-${reportId}-${Date.now()}`,

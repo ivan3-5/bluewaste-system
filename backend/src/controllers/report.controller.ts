@@ -77,37 +77,13 @@ export class ReportController {
   static async updateStatus(req: AuthRequest, res: Response) {
     try {
       const { status, notes } = req.body;
-      const { report, changed } = await ReportCrudService.updateStatus(
+      const { report } = await ReportCrudService.updateStatus(
         req.params.id,
         status,
-        req.user!.id,
+        req.user!,
         notes,
         req.user!.role,
       );
-      if (!changed) return res.json(report);
-      const action =
-        status === "VERIFIED"
-          ? "REPORT_VERIFIED"
-          : status === "REJECTED"
-            ? "REPORT_REJECTED"
-            : "REPORT_STATUS_UPDATED";
-      const description =
-        status === "VERIFIED"
-          ? `Verified waste report "${report.title}"`
-          : status === "REJECTED"
-            ? `Rejected waste report "${report.title}"`
-            : `Updated waste report "${report.title}" status to ${status}`;
-      await ActivityLogService.log({
-        userId: req.user?.id,
-        userName: formatActorName(req.user),
-        userRole: req.user?.role,
-        action,
-        category: "REPORT",
-        description,
-        entityType: "Report",
-        entityId: report.id,
-        metadata: { newStatus: status, notes: notes ?? undefined },
-      });
       res.json(report);
     } catch (error) {
       handleControllerError(

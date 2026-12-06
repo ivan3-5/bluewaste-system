@@ -1,6 +1,8 @@
 import "package:flutter/material.dart";
+import "package:flutter/services.dart";
 import "package:flutter_riverpod/flutter_riverpod.dart";
 
+import "../../../core/config/app_env.dart";
 import "../../../core/providers.dart";
 import "../../../core/theme/app_colors.dart";
 import "../../dashboard/presentation/citizen_shell_screen.dart";
@@ -101,6 +103,60 @@ class _RootSwitcherScreenState extends ConsumerState<RootSwitcherScreen> {
     );
   }
 
+  Widget _buildAdminSignInScreen() {
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    "LGU administration",
+                    style: Theme.of(context).textTheme.headlineSmall,
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    "Sign in to the BlueWaste web portal to use the LGU dashboard.",
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 12),
+                  const SelectableText(
+                    AppEnv.webPortalUrl,
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 20),
+                  FilledButton.icon(
+                    onPressed: () async {
+                      await Clipboard.setData(
+                        const ClipboardData(text: AppEnv.webPortalUrl),
+                      );
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text("Web portal link copied")),
+                      );
+                    },
+                    icon: const Icon(Icons.copy),
+                    label: const Text("Copy web portal link"),
+                  ),
+                  TextButton(
+                    onPressed: () =>
+                        ref.read(authControllerProvider.notifier).logout(),
+                    child: const Text("Sign out"),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authControllerProvider);
@@ -116,11 +172,16 @@ class _RootSwitcherScreenState extends ConsumerState<RootSwitcherScreen> {
       return const LoginScreen();
     }
 
-    if (authState.user?.mustChangePassword ?? false) {
+    final user = authState.user!;
+    if (user.isLguAdmin) {
+      return _buildAdminSignInScreen();
+    }
+
+    if (user.mustChangePassword) {
       return const ChangePasswordScreen();
     }
 
-    if (authState.user?.isWorker ?? false) {
+    if (user.isWorker) {
       return const WorkerShellScreen();
     }
 

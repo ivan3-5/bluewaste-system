@@ -101,6 +101,26 @@ function parseDateBound(value: string, isEnd: boolean): Date {
 }
 
 export class ActivityLogService {
+  static createEntry(
+    input: LogActivityInput,
+    db: Pick<Prisma.TransactionClient, "activityLog"> = prisma,
+  ) {
+    const metadata = sanitizeMetadata(input.metadata);
+    return db.activityLog.create({
+      data: {
+        userId: input.userId ?? null,
+        userName: input.userName?.trim() || "System",
+        userRole: input.userRole?.trim() || "SYSTEM",
+        action: input.action,
+        category: input.category,
+        description: input.description,
+        entityType: input.entityType ?? null,
+        entityId: input.entityId ?? null,
+        ...(metadata !== undefined && { metadata }),
+      },
+    });
+  }
+
   static async log(input: LogActivityInput): Promise<void> {
     try {
       let resolvedName = input.userName?.trim();
@@ -122,22 +142,10 @@ export class ActivityLogService {
         }
       }
 
-      const sanitized = input.metadata
-        ? sanitizeMetadata(input.metadata)
-        : undefined;
-
-      await prisma.activityLog.create({
-        data: {
-          userId: input.userId ?? null,
-          userName: resolvedName || "System",
-          userRole: resolvedRole || "SYSTEM",
-          action: input.action,
-          category: input.category,
-          description: input.description,
-          entityType: input.entityType ?? null,
-          entityId: input.entityId ?? null,
-          ...(sanitized !== undefined && { metadata: sanitized }),
-        },
+      await this.createEntry({
+        ...input,
+        userName: resolvedName,
+        userRole: resolvedRole,
       });
     } catch (error) {
       logger.warn(

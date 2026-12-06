@@ -7,6 +7,8 @@ export function useDemoMode() {
   const keyCount = useRef<number>(0);
 
   useEffect(() => {
+    if (process.env.NODE_ENV !== "development") return;
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "g") return; // strict lowercase 'g' only
 
@@ -41,6 +43,8 @@ export function useDemoMode() {
 }
 
 export function isDemoModeOn(): boolean {
+  if (process.env.NODE_ENV !== "development") return false;
+
   try {
     return (
       typeof window !== "undefined" &&

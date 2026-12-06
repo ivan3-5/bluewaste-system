@@ -14,6 +14,8 @@ import { CategoryBadge } from "@/components/CategoryBadge";
 import { SeverityBadge } from "@/components/SeverityBadge";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useAuth } from "@/providers/AuthProvider";
+import { useUpdateReportStatus } from "@/hooks/useReports";
+import { getApiErrorMessage } from "@/lib/apiError";
 import { cn } from "@/lib/utils";
 import {
   Select,
@@ -70,6 +72,7 @@ export function ReportsTable({
   const router = useRouter();
   const { user } = useAuth();
   const { pushToast } = useLiveNotifications();
+  const { mutateAsync: updateStatus } = useUpdateReportStatus();
   const [statusFilter, setStatusFilter] = useState<AdminReportStatus | "">("");
   const [searchQuery, setSearchQuery] = useState("");
   const [statusDrafts, setStatusDrafts] = useState<
@@ -138,16 +141,7 @@ export function ReportsTable({
 
     setSavingStatusReportId(report.id);
     try {
-      const response = await fetch(`/api/reports/${report.id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: nextStatus }),
-      });
-
-      if (!response.ok) {
-        const payload = await response.json().catch(() => ({}));
-        throw new Error(payload?.message || "Failed to update status.");
-      }
+      await updateStatus({ id: report.id, status: nextStatus });
 
       setOptimisticStatuses((prev) => ({ ...prev, [report.id]: nextStatus }));
       setStatusDrafts((current) => {
@@ -176,7 +170,7 @@ export function ReportsTable({
       pushToast({
         id: `status-err-${report.id}-${Date.now()}`,
         title: "Update Failed",
-        message: error instanceof Error ? error.message : "Failed to update status.",
+        message: getApiErrorMessage(error, "Failed to update status."),
         type: "STATUS_CHANGE",
         variant: "error",
         isRead: true,

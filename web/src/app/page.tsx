@@ -3,10 +3,10 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useState } from "react";
-import { Plus_Jakarta_Sans } from "next/font/google";
 import { Button } from "@/components/ui/button";
 import { accountHome } from "@/lib/account-home";
 import { useAuth } from "@/providers/AuthProvider";
+import { LandingResources, androidDownloadUrl } from "@/components/LandingResources";
 import {
   MapPin,
   BarChart3,
@@ -24,17 +24,12 @@ import {
   Recycle,
 } from "lucide-react";
 
-const plusJakarta = Plus_Jakarta_Sans({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
-});
-
 const steps = [
   {
     step: "01",
     title: "Pin the Problem",
     description:
-      "Citizens report waste issues directly on an interactive map with photos, location, and category.",
+      "Citizens submit photos and pin waste locations for LGU review.",
     icon: MapPin,
     gradient: "from-blue-500 to-cyan-400",
   },
@@ -58,7 +53,7 @@ const steps = [
     step: "04",
     title: "Resolved & Tracked",
     description:
-      "The report is closed, analytics are updated, and the citizen gets notified instantly.",
+      "The citizen can see the updated report status and cleanup proof.",
     icon: CheckCircle2,
     gradient: "from-emerald-500 to-green-400",
   },
@@ -69,25 +64,25 @@ const features = [
     icon: MapPin,
     title: "Interactive Map Reporting",
     description:
-      "Pin exact waste locations on a live map. Attach photos and choose from predefined waste categories for faster triage.",
+      "Pin a location, attach photos, and review photo analysis before submitting a report.",
   },
   {
     icon: Users,
     title: "LGU Workforce Dispatch",
     description:
-      "Admin assign field workers instantly. Real-time status updates keep everyone in the loop.",
+      "LGU administrators verify reports, schedule cleanups, and assign field workers.",
   },
   {
     icon: BarChart3,
     title: "Analytics Dashboard",
     description:
-      "Visualize waste reports, and date, or category.",
+      "Review report trends, waste categories, severity, and cleanup activity.",
   },
   {
     icon: Shield,
     title: "Photo-Verified Closure",
     description:
-      "Every cleanup is closed with photo evidence — ensuring accountability from report to resolution.",
+      "Field workers upload cleanup photos that citizens can see in their report history.",
   },
   {
     icon: Navigation,
@@ -97,9 +92,9 @@ const features = [
   },
   {
     icon: Leaf,
-    title: "Environmental Impact",
+    title: "Updates and accountability",
     description:
-      "Track your community's contribution — every resolved report is a measurable step toward a cleaner city.",
+      "Follow report and assignment updates. Authorized administrators can review the activity log.",
   },
 ];
 
@@ -152,6 +147,10 @@ export default function HomePage() {
               >
                 Features
               </a>
+                <a href="#screenshots" onClick={() => setMobileMenuOpen(false)} className="block rounded-lg px-3 py-2 hover:bg-gray-50">Screenshots</a>
+                <a href="#download" onClick={() => setMobileMenuOpen(false)} className="block rounded-lg px-3 py-2 hover:bg-gray-50">Android</a>
+              <a href="#screenshots" className="px-4 py-2 rounded-lg hover:bg-gray-50">Screenshots</a>
+              <a href="#download" className="px-4 py-2 rounded-lg hover:bg-gray-50">Android</a>
             </nav>
 
             <div className="hidden md:flex items-center space-x-3">
@@ -251,7 +250,7 @@ export default function HomePage() {
       </header>
 
       {/* ── Hero ── */}
-      <section className={`relative overflow-hidden ${plusJakarta.className}`}>
+      <section className="relative overflow-hidden">
         <div className="absolute inset-0 bg-white" />
         <div className="absolute inset-0 opacity-40 [background-image:linear-gradient(rgba(148,163,184,0.22)_1px,transparent_1px),linear-gradient(90deg,rgba(148,163,184,0.22)_1px,transparent_1px)] [background-size:32px_32px]" />
         <div className="absolute bottom-0 right-10 h-72 w-72 rounded-full bg-gradient-to-tr from-cyan-100/30 to-transparent blur-3xl pointer-events-none" />
@@ -282,10 +281,13 @@ export default function HomePage() {
                     size="lg"
                     className="h-12 px-8 text-base font-semibold gap-2 shadow-lg shadow-primary/25 hover:shadow-xl hover:shadow-primary/30 hover:-translate-y-0.5 transition-all duration-200"
                   >
-                    Report Waste Now
+                    {portalHref ? portalLabel : "Report Waste Now"}
                     <ArrowRight className="w-4 h-4" />
                   </Button>
                 </Link>
+                <Button asChild size="lg" variant="outline" className="h-12 px-8 text-base font-semibold">
+                  <a href={androidDownloadUrl ?? "#download"}>{androidDownloadUrl ? "Download APK" : "Android installation"}</a>
+                </Button>
               </div>
 
               <div className="mt-10 flex flex-wrap justify-center lg:justify-start gap-x-8 gap-y-2">
@@ -303,11 +305,11 @@ export default function HomePage() {
 
             <div className="relative flex items-center justify-center lg:-mr-6">
               <Image
-                src="/hero-right-image.png"
-                alt="BlueWaste System Dashboard Preview"
-                width={1100}
-                height={825}
-                className="w-full h-auto object-contain lg:scale-[1.12] xl:scale-[1.18]"
+                src="/previews/lgu-dashboard.webp"
+                alt="BlueWaste LGU dashboard showing report counts and waste analytics"
+                width={1035}
+                height={518}
+                className="w-full h-auto rounded-2xl border border-slate-200 shadow-lg"
                 priority
                 unoptimized
               />
@@ -327,7 +329,7 @@ export default function HomePage() {
               How BlueWaste Works
             </h2>
             <p className="mt-3 text-gray-500 max-w-xl mx-auto text-base">
-              From citizen report to verified cleanup — four simple steps.
+              BlueWaste helps Panabo City residents report marine waste and gives local government teams a shared record for reviewing reports, coordinating cleanups, and tracking results.
             </p>
           </div>
 
@@ -402,6 +404,8 @@ export default function HomePage() {
           </div>
         </div>
       </section>
+
+      <LandingResources />
 
       {/* ── CTA Banner ── */}
       <section className="py-20 sm:py-24 relative overflow-hidden bg-gray-50">
@@ -524,12 +528,7 @@ export default function HomePage() {
                   </li>
                 )}
                 <li>
-                  <Link
-                    href="#"
-                    className="hover:text-primary transition-colors"
-                  >
-                    Privacy Policy
-                  </Link>
+                  <a href="#download" className="hover:text-primary transition-colors">Installation and resources</a>
                 </li>
               </ul>
             </div>
