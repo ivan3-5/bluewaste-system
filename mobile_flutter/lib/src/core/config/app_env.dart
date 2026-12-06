@@ -1,4 +1,9 @@
 class AppEnv {
+  static const String webPortalUrl = String.fromEnvironment(
+    "WEB_PORTAL_URL",
+    defaultValue: "https://bluewaste-system-project.vercel.app/login",
+  );
+
   static const String apiBaseUrl = String.fromEnvironment(
     "API_BASE_URL",
     // Default to the production Vercel deployment. Override with

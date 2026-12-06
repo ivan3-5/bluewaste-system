@@ -447,9 +447,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                   const SizedBox(height: AppSpacing.xl),
 
                                   // Sign Up Prompt
-                                  Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.center,
+                                  Wrap(
+                                    alignment: WrapAlignment.center,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    spacing: AppSpacing.xs,
                                     children: [
                                       Text(
                                         "Don't have an account?",
@@ -462,7 +464,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                               fontSize: 13.5,
                                             ),
                                       ),
-                                      const SizedBox(width: AppSpacing.xs),
                                       InkWell(
                                         borderRadius:
                                             BorderRadius.circular(6),

@@ -10,11 +10,24 @@ import { ReportDedupService } from "./report-dedup.service";
 import { ReportingZoneService, OUTSIDE_ZONE_MESSAGE } from "./reportingZone.service";
 import { ScheduleService } from "./schedule.service";
 import { CLEANED_TASK_LOCKED, CLEANUP_PROOF_REQUIRED, CLEANUP_TASK_NOT_IN_PROGRESS } from "../utils/http";
+import { ActivityLogService, formatActorName } from "./activity-log.service";
 
 type Viewer = {
   id: string;
   role: string;
+  firstName?: string;
+  lastName?: string;
+  email?: string;
 };
+
+function assignedWorkerFilter(workerId: string): Pick<Prisma.ReportWhereInput, "OR"> {
+  return {
+    OR: [
+      { assignedToId: workerId },
+      { assignedWorkers: { some: { workerId } } },
+    ],
+  };
+}
 
 export function sanitizeReportForPrivacy<T extends Record<string, any>>(
   report: T,
@@ -260,7 +273,7 @@ export class ReportCrudService {
     };
 
     if (viewer.role === Role.FIELD_WORKER) {
-      where.assignedToId = viewer.id;
+      Object.assign(where, assignedWorkerFilter(viewer.id));
     } else if (viewer.role === Role.CITIZEN) {
       where.reporterId = viewer.id;
     }
@@ -332,18 +345,29 @@ export class ReportCrudService {
   static async updateStatus(
     reportId: string,
     status: ReportStatus,
-    changedById: string,
+    actor: Viewer | string,
     notes?: string,
     changedByRole?: string,
   ) {
-    const { report, updatedReport } = await prisma.$transaction(async (tx) => {
+    const changedById = typeof actor === "string" ? actor : actor.id;
+    const actorViewer: Viewer = typeof actor === "string"
+      ? { id: actor, role: changedByRole ?? "SYSTEM" }
+      : actor;
+    const effectiveRole = changedByRole ?? actorViewer.role;
+
+    const { report, updatedReport, reporterNotification } = await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Report" WHERE id = ${reportId} FOR UPDATE`;
       const report = await tx.report.findFirst({
-        where: { id: reportId, isDeleted: false, isSpam: false },
+        where: {
+          id: reportId,
+          isDeleted: false,
+          isSpam: false,
+          ...(effectiveRole === Role.FIELD_WORKER && assignedWorkerFilter(changedById)),
+        },
       });
       if (!report) throw new Error("Report not found");
 
-      if (changedByRole === Role.FIELD_WORKER) {
+      if (effectiveRole === Role.FIELD_WORKER) {
         if (report.assignedToId !== changedById && !await tx.reportWorker.findUnique({
           where: { reportId_workerId: { reportId, workerId: changedById } },
           select: { id: true },
@@ -351,7 +375,7 @@ export class ReportCrudService {
 
         if (report.status === ReportStatus.CLEANED) {
           if (status !== ReportStatus.CLEANED) throw new Error(CLEANED_TASK_LOCKED);
-          return { report, updatedReport: null };
+          return { report, updatedReport: null, reporterNotification: null };
         }
         if (status === ReportStatus.CLEANED) {
           if (report.status !== ReportStatus.IN_PROGRESS) throw new Error(CLEANUP_TASK_NOT_IN_PROGRESS);
@@ -362,6 +386,17 @@ export class ReportCrudService {
           if (!proof) throw new Error(CLEANUP_PROOF_REQUIRED);
         }
       }
+
+      const action = status === ReportStatus.VERIFIED
+        ? "REPORT_VERIFIED"
+        : status === ReportStatus.REJECTED
+          ? "REPORT_REJECTED"
+          : "REPORT_STATUS_UPDATED";
+      const description = status === ReportStatus.VERIFIED
+        ? `Verified waste report "${report.title}"`
+        : status === ReportStatus.REJECTED
+          ? `Rejected waste report "${report.title}"`
+          : `Updated waste report "${report.title}" status to ${status}`;
 
       const updatedReport = await tx.report.update({
         where: { id: reportId },
@@ -380,19 +415,40 @@ export class ReportCrudService {
           notes,
         },
       });
-      return { report, updatedReport };
+      await ActivityLogService.createEntry(
+        {
+          userId: changedById,
+          userName: formatActorName(actorViewer),
+          userRole: actorViewer.role,
+          action,
+          category: "REPORT",
+          description,
+          entityType: "Report",
+          entityId: reportId,
+          metadata: { newStatus: status, notes },
+        },
+        tx,
+      );
+      const reporterNotification = report.reporterId
+        ? await NotificationService.createEntry(
+            {
+              userId: report.reporterId,
+              title: "Report Status Updated",
+              message: `Your report "${report.title}" status changed to ${status.replace(/_/g, " ")}`,
+              type: NotificationType.STATUS_CHANGE,
+              reportId,
+            },
+            tx,
+          )
+        : null;
+
+      return { report, updatedReport, reporterNotification };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
     if (!updatedReport) return { report: sanitizeReportForPrivacy(report), changed: false };
 
-    if (report.reporterId) {
-      await NotificationService.create({
-        userId: report.reporterId,
-        title: "Report Status Updated",
-        message: `Your report "${report.title}" status changed to ${status.replace("_", " ")}`,
-        type: "STATUS_CHANGE",
-        reportId,
-      });
+    if (reporterNotification) {
+      NotificationService.publish(reporterNotification);
     }
 
     if (status === ReportStatus.CLEANED) {
@@ -402,7 +458,9 @@ export class ReportCrudService {
         `Report "${updatedReport.title}" has been marked as cleaned${locationInfo}. Cleanup completed at ${new Date().toLocaleString("en-PH", { dateStyle: "short", timeStyle: "short" })}.`,
         reportId,
         NotificationType.STATUS_CHANGE,
-      );
+      ).catch((error) => {
+        console.warn("Failed to notify administrators of report completion:", reportId, error);
+      });
     }
 
     // ── Sync parent WasteIncident status ─────────────────────────────────────
@@ -836,10 +894,7 @@ export class ReportCrudService {
     });
 
     const where: Prisma.ReportWhereInput = {
-      OR: [
-        { assignedToId: userId },
-        { assignedWorkers: { some: { workerId: userId } } },
-      ],
+      ...assignedWorkerFilter(userId),
       isDeleted: false,
       isSpam: false,
       createdAt: getReportDateFilter(filters),

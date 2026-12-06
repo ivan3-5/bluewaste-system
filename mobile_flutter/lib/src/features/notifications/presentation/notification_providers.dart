@@ -6,149 +6,131 @@ import "../domain/app_notification.dart";
 
 // Real-time unread count notifier
 class UnreadCountNotifier extends AutoDisposeAsyncNotifier<int> {
-  Timer? _timer;
-  StreamSubscription<AppNotification>? _streamSubscription;
-  final Set<String> _receivedIds = {};
+  int _refreshVersion = 0;
 
   @override
   FutureOr<int> build() {
     final service = ref.watch(notificationServiceProvider);
 
-    _streamSubscription = service.watchNotifications().listen((notification) {
-      if (!_receivedIds.add(notification.id)) return;
-      if (!notification.isRead) {
-        state.whenData((count) => state = AsyncData(count + 1));
+    final receivedIds = <String>{};
+    final streamSubscription = service.watchNotificationChanges().listen((id) {
+      if (id != null && !receivedIds.add(id)) return;
+      unawaited(refresh());
+      if (ref.exists(notificationsListProvider)) {
+        unawaited(
+          ref.read(notificationsListProvider.notifier).refresh(silent: true),
+        );
       }
-      ref.invalidate(notificationsListProvider);
     });
 
     // Keep a low-frequency recovery check alongside the live stream.
-    _timer = Timer.periodic(const Duration(seconds: 30), (_) async {
-      try {
-        final count = await service.getUnreadCount();
-        state = AsyncData(count);
-      } catch (_) {}
+    final timer = Timer.periodic(const Duration(seconds: 30), (_) {
+      unawaited(refresh());
     });
 
     ref.onDispose(() {
-      _timer?.cancel();
-      _streamSubscription?.cancel();
+      _refreshVersion++;
+      timer.cancel();
+      unawaited(streamSubscription.cancel());
     });
 
     return service.getUnreadCount();
   }
 
-  void decrement() {
-    state.whenData((count) {
-      if (count > 0) {
-        state = AsyncData(count - 1);
-      }
-    });
-  }
-
-  void setZero() {
-    state = const AsyncData(0);
-  }
-
   Future<void> refresh() async {
+    final version = ++_refreshVersion;
     try {
       final service = ref.read(notificationServiceProvider);
       final count = await service.getUnreadCount();
-      state = AsyncData(count);
+      if (version == _refreshVersion) state = AsyncData(count);
     } catch (_) {}
   }
 }
 
 final unreadCountProvider =
     AsyncNotifierProvider.autoDispose<UnreadCountNotifier, int>(() {
-  return UnreadCountNotifier();
-});
+      return UnreadCountNotifier();
+    });
 
-// Real-time notifications list notifier with optimistic updates
+// Real-time notifications list notifier
 class NotificationsListNotifier
     extends AutoDisposeAsyncNotifier<List<AppNotification>> {
-  Timer? _timer;
+  Object? _lifetime;
+  bool _updatingReadStatus = false;
+  int _refreshVersion = 0;
 
   @override
   FutureOr<List<AppNotification>> build() {
     final service = ref.watch(notificationServiceProvider);
+    _lifetime = Object();
 
     // Recovery check in case the live stream is temporarily unavailable.
-    _timer = Timer.periodic(const Duration(seconds: 45), (_) async {
-      try {
-        final result = await service.getNotifications(page: 1, limit: 50);
-        state = AsyncData(result.data);
-      } catch (_) {}
+    final timer = Timer.periodic(const Duration(seconds: 45), (_) {
+      unawaited(refresh(silent: true));
     });
 
     ref.onDispose(() {
-      _timer?.cancel();
+      _lifetime = null;
+      _refreshVersion++;
+      timer.cancel();
     });
 
     return service.getNotifications(page: 1, limit: 50).then((res) => res.data);
   }
 
-  Future<void> markAsRead(String id) async {
-    // Optimistic update
-    final currentList = state.value;
-    if (currentList != null) {
-      final updatedList = currentList.map((n) {
-        if (n.id == id) {
-          return n.copyWith(isRead: true);
-        }
-        return n;
-      }).toList();
-      state = AsyncData(updatedList);
-    }
+  Future<bool> markAsRead(String id) {
+    return setReadStatus(id, isRead: true);
+  }
 
-    // Decrement unread count locally
-    ref.read(unreadCountProvider.notifier).decrement();
+  Future<bool> setReadStatus(String id, {required bool isRead}) {
+    return _changeReadStatus(
+      (service) => service.setReadStatus(id, isRead: isRead),
+    );
+  }
 
+  Future<bool> markAllAsRead() {
+    return _changeReadStatus((service) => service.markAllAsRead());
+  }
+
+  Future<bool> _changeReadStatus(
+    Future<void> Function(NotificationService) change,
+  ) async {
+    if (_updatingReadStatus) return false;
+    _updatingReadStatus = true;
+    final lifetime = _lifetime;
     try {
-      final service = ref.read(notificationServiceProvider);
-      await service.markAsRead(id);
-    } catch (e) {
-      // Rollback on failure
-      ref.invalidateSelf();
-      ref.read(unreadCountProvider.notifier).refresh();
+      await change(ref.read(notificationServiceProvider));
+      if (lifetime != null && _lifetime == lifetime) {
+        await Future.wait([
+          ref.read(unreadCountProvider.notifier).refresh(),
+          refresh(silent: true),
+        ]);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      _updatingReadStatus = false;
     }
   }
 
-  Future<void> markAllAsRead() async {
-    // Optimistic update
-    final currentList = state.value;
-    if (currentList != null) {
-      final updatedList =
-          currentList.map((n) => n.copyWith(isRead: true)).toList();
-      state = AsyncData(updatedList);
-    }
-
-    // Reset unread count locally
-    ref.read(unreadCountProvider.notifier).setZero();
-
-    try {
-      final service = ref.read(notificationServiceProvider);
-      await service.markAllAsRead();
-    } catch (e) {
-      // Rollback on failure
-      ref.invalidateSelf();
-      ref.read(unreadCountProvider.notifier).refresh();
-    }
-  }
-
-  Future<void> refresh() async {
-    state = const AsyncLoading();
+  Future<void> refresh({bool silent = false}) async {
+    final version = ++_refreshVersion;
+    if (!silent) state = const AsyncLoading();
     try {
       final service = ref.read(notificationServiceProvider);
       final result = await service.getNotifications(page: 1, limit: 50);
-      state = AsyncData(result.data);
+      if (version == _refreshVersion) state = AsyncData(result.data);
     } catch (e, st) {
-      state = AsyncError(e, st);
+      if (!silent && version == _refreshVersion) state = AsyncError(e, st);
     }
   }
 }
 
-final notificationsListProvider = AsyncNotifierProvider.autoDispose<
-    NotificationsListNotifier, List<AppNotification>>(() {
-  return NotificationsListNotifier();
-});
+final notificationsListProvider =
+    AsyncNotifierProvider.autoDispose<
+      NotificationsListNotifier,
+      List<AppNotification>
+    >(() {
+      return NotificationsListNotifier();
+    });

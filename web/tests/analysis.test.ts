@@ -103,6 +103,28 @@ describe("web image analysis", () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
+  it("uses the named-call protocol for self-hosted Gradio without sending the Space token", async () => {
+    const endpoint = "http://127.0.0.1:8000/gradio_api/call/analyze";
+    vi.stubEnv("YOLO_API_URL", endpoint);
+    vi.stubEnv("HF_TOKEN", "test-space-token");
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ event_id: "event-1" }))
+      .mockResolvedValueOnce(new Response(`event: complete\ndata: ${JSON.stringify([yoloPayload])}\n\n`));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ model: "yolo", severity: "HIGH" });
+    expect(fetchMock).toHaveBeenNthCalledWith(1, endpoint, expect.objectContaining({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    }));
+    expect(fetchMock).toHaveBeenNthCalledWith(2, `${endpoint}/event-1`, expect.objectContaining({
+      headers: undefined,
+    }));
+  });
+
   it("retries an explicit queue rejection before a job is accepted", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(Response.json({ detail: "Queue is full!" }, { status: 503 }))

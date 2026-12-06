@@ -8,6 +8,7 @@ import { useCreateReport, useUploadReportImages } from "@/hooks/useReports";
 import { dbSeverityToAiLabel, formatWasteAnalysis, isStrongerPhoto, parseYoloSeverity, severityFromWasteCount, type DbSeverity } from "@/lib/severity";
 import { useReportingZones, isPointInAnyZone } from "@/hooks/useReportingZones";
 import { getApiErrorMessage } from "@/lib/apiError";
+import { isDemoModeOn } from "@/hooks/useDemoMode";
 import { useReportPhotoAnalysis } from "@/hooks/useReportPhotoAnalysis";
 import { MAX_REPORT_PHOTOS, REPORT_PHOTO_ACCEPT, selectReportPhotos } from "@/lib/report-photos";
 import { ReportPhotoThumbnails, usePhotoUrl } from "@/components/reports/ReportPhotoThumbnails";
@@ -126,12 +127,9 @@ async function requestAnalyzeWaste(
   formData: FormData,
   token: string,
 ): Promise<any> {
-  // Demo mode: synthesize response client-side when activated
+  // Local development can exercise this flow without an analysis provider.
   try {
-    if (
-      typeof window !== "undefined" &&
-      window.localStorage.getItem("demo_mode") === "true"
-    ) {
+    if (isDemoModeOn()) {
       const counterRaw = window.localStorage.getItem("demo_counter") ?? "1";
       let counter = Number(counterRaw) || 1;
 
@@ -140,6 +138,7 @@ async function requestAnalyzeWaste(
       const isWaste = isOdd;
 
       const payload = {
+        model: "demo",
         label,
         is_waste: isWaste,
         has_waste: isWaste,
@@ -399,7 +398,7 @@ export default function SubmitReportPage() {
     const payload = await requestAnalyzeWaste(formData, token);
     console.log("🔍 Waste Analysis API JSON Output:", payload);
 
-    const model = typeof payload?.model === "string" ? payload.model : "demo";
+    const model = typeof payload?.model === "string" ? payload.model : "unknown";
     const isYolo = payload?.provider === "yolo" || model === "yolo";
     const yoloSeverity = isYolo ? parseYoloSeverity(payload.severity) : undefined;
     if (isYolo && !yoloSeverity) {

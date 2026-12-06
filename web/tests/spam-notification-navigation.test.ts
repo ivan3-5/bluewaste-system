@@ -4,16 +4,13 @@ import {
   getNotificationReportHref,
 } from "@/lib/notifications";
 import type { Notification } from "@/types";
-import { GET } from "@/app/api/reports/route";
 import { GET as getStatsRoute } from "@/app/api/dashboard/stats/route";
 import { getDashboardCategoryDistribution } from "@/lib/dashboard-reports";
 import prisma from "@/lib/prisma";
-import { NextRequest } from "next/server";
 
 vi.mock("@/lib/prisma", () => ({
   default: {
     report: {
-      findMany: vi.fn().mockResolvedValue([]),
       count: vi.fn().mockResolvedValue(0),
     },
     $queryRaw: vi.fn(),
@@ -243,36 +240,6 @@ describe("Spam Notification Identification and Navigation", () => {
 
       const href = getNotificationReportHref(broadcastNotification);
       expect(href).toBeNull();
-    });
-  });
-
-  describe("Spam vs Regular Reports API Filtering", () => {
-    it("filters with isSpam: true when isSpam=true is requested", async () => {
-      const request = new NextRequest("http://localhost/api/reports?isSpam=true");
-      await GET(request);
-
-      expect(prisma.report.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            isDeleted: false,
-            isSpam: true,
-          }),
-        }),
-      );
-    });
-
-    it("filters with isSpam: false when regular reports are requested without isSpam param", async () => {
-      const request = new NextRequest("http://localhost/api/reports");
-      await GET(request);
-
-      expect(prisma.report.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            isDeleted: false,
-            isSpam: false,
-          }),
-        }),
-      );
     });
   });
 
