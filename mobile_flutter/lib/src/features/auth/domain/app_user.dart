@@ -22,6 +22,7 @@ class AppUser {
   final bool mustChangePassword;
 
   String get fullName => "$firstName $lastName".trim();
+  bool get isLguAdmin => role == "LGU_ADMIN";
   bool get isWorker => role == "FIELD_WORKER";
 
   factory AppUser.fromJson(Map<String, dynamic> json) {

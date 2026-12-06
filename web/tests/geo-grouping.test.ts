@@ -5,7 +5,7 @@ import {
   isValidCoordinate,
   groupReportsByRadius,
   DEFAULT_RADIUS_METERS,
-} from "./geo-grouping";
+} from "@/lib/geo-grouping";
 
 describe("Frontend geo-grouping library", () => {
   it("calculates accurate Haversine distance in meters", () => {

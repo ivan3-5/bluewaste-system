@@ -21,10 +21,6 @@
   ],
   "routes": [
     {
-      "src": "/api/reports/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})",
-      "dest": "/web/api/reports/[id]?nxtPid=$1"
-    },
-    {
       "src": "/api/ai/(.*)",
       "dest": "/web/api/ai/$1"
     },

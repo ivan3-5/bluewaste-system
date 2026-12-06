@@ -77,6 +77,26 @@ beforeEach(() => {
   );
 });
 
+describe("Admin report list filtering", () => {
+  it.each([
+    ["", false],
+    ["?isSpam=true", true],
+  ])("filters reports for /api/v1/reports%s", async (query, isSpam) => {
+    prismaMock.report.updateMany.mockResolvedValue({ count: 0 });
+    prismaMock.report.findMany.mockResolvedValue([]);
+    prismaMock.report.count.mockResolvedValue(0);
+
+    await request(app)
+      .get(`/api/v1/reports${query}`)
+      .set("Authorization", makeToken(adminId))
+      .expect(200);
+
+    expect(prismaMock.report.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ isDeleted: false, isSpam }),
+    }));
+  });
+});
+
 describe("Activity Log Feature", () => {
   describe("Authorization and Immutability", () => {
     it("rejects unauthenticated and non-admin access to activity logs", async () => {
@@ -348,6 +368,104 @@ describe("Activity Log Feature", () => {
           entityId: reportId,
         }),
       });
+      expect(prismaMock.statusHistory.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          reportId,
+          previousStatus: "PENDING",
+          newStatus: "VERIFIED",
+          changedById: adminId,
+        }),
+      });
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(2);
+    });
+
+    it("requires an authorized actor and limits worker changes to their assignments", async () => {
+      prismaMock.$transaction.mockImplementation(async (transaction) => {
+        if (typeof transaction !== "function") throw new Error("Expected an interactive transaction");
+        return transaction(prismaMock);
+      });
+      const update = () => request(app)
+        .put(`/api/v1/reports/${reportId}/status`)
+        .send({ status: "IN_PROGRESS" });
+
+      await update().expect(401);
+      await update().set("Authorization", makeToken(citizenId)).expect(403);
+      expect(prismaMock.report.findFirst).not.toHaveBeenCalled();
+
+      prismaMock.report.findFirst.mockResolvedValueOnce(null);
+      await update().set("Authorization", makeToken(workerId)).expect(404);
+
+      expect(prismaMock.report.findFirst).toHaveBeenCalledWith({
+        where: expect.objectContaining({
+          id: reportId,
+          OR: [
+            { assignedToId: workerId },
+            { assignedWorkers: { some: { workerId } } },
+          ],
+        }),
+      });
+      expect(prismaMock.report.update).not.toHaveBeenCalled();
+      expect(prismaMock.activityLog.create).not.toHaveBeenCalled();
+    });
+
+    it("records cleanup completion and notifies the citizen and schedule worker", async () => {
+      const existingReport = {
+        id: reportId,
+        title: "Coastal plastic",
+        status: "IN_PROGRESS",
+        reporterId: citizenId,
+        assignedToId: workerId,
+      };
+      const scheduleId = "schedule-1";
+      const reporterNotification = { id: "notification-1", userId: citizenId };
+      prismaMock.$transaction.mockImplementation(async (transaction) => {
+        if (typeof transaction !== "function") throw new Error("Expected an interactive transaction");
+        return transaction(prismaMock);
+      });
+      prismaMock.report.findFirst.mockResolvedValueOnce(existingReport as never);
+      prismaMock.reportImage.findFirst.mockResolvedValueOnce({ id: "cleanup-proof-1" } as never);
+      prismaMock.report.update.mockResolvedValueOnce({ ...existingReport, status: "CLEANED" } as never);
+      prismaMock.activityLog.create.mockResolvedValueOnce({ id: "log-clean" } as never);
+      prismaMock.user.findMany.mockResolvedValueOnce([]);
+      prismaMock.report.findUnique.mockResolvedValue(null);
+      prismaMock.report.findMany.mockResolvedValueOnce([{ cleanupScheduleId: scheduleId }] as never);
+      prismaMock.cleanupSchedule.findUnique.mockResolvedValueOnce({
+        id: scheduleId,
+        title: "Beach cleanup",
+        status: "ONGOING",
+        reports: [{ id: reportId, status: "CLEANED" }],
+        workers: [{ workerId }],
+      } as never);
+      prismaMock.cleanupSchedule.update.mockResolvedValueOnce({ id: scheduleId, status: "COMPLETED" } as never);
+      prismaMock.notification.create.mockResolvedValueOnce(reporterNotification as never);
+      prismaMock.notification.create.mockResolvedValueOnce({ userId: workerId } as never);
+
+      await request(app)
+        .put(`/api/v1/reports/${reportId}/status`)
+        .set("Authorization", makeToken(workerId))
+        .send({ status: "CLEANED" })
+        .expect(200);
+
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+      expect(prismaMock.activityLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          userId: workerId,
+          action: "REPORT_STATUS_UPDATED",
+          category: "REPORT",
+          entityType: "Report",
+          entityId: reportId,
+        }),
+      });
+      expect(prismaMock.notification.create).toHaveBeenNthCalledWith(1, expect.objectContaining({
+        data: expect.objectContaining({ userId: citizenId, type: "STATUS_CHANGE", reportId }),
+      }));
+      expect(prismaMock.cleanupSchedule.update).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ id: scheduleId }),
+        data: expect.objectContaining({ status: "COMPLETED", verifiedBy: { connect: { id: workerId } } }),
+      }));
+      expect(prismaMock.notification.create).toHaveBeenNthCalledWith(2, expect.objectContaining({
+        data: expect.objectContaining({ userId: workerId, type: "CLEANUP_SCHEDULE" }),
+      }));
     });
 
     it("records USER_ACTIVATED and USER_DEACTIVATED on admin user updates", async () => {

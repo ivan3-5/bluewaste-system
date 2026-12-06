@@ -7,15 +7,11 @@ Two-layer waste analysis pipeline:
   Layer 2: weights/best.pt — custom waste classifier
            Classes: plastic, glass, metal, paper, organic, other
 
-API endpoints (Gradio named):
-  POST /api/predict   → fn_index=0  → analyze(image)
-  POST /api/predict   → fn_index=1  → predict(image)
-  POST /api/predict   → fn_index=2  → detect(image)
-
-Or via named call API:
-  POST /call/analyze  →  { "data": ["data:image/jpeg;base64,..."] }
-  POST /call/predict  →  { "data": ["data:image/jpeg;base64,..."] }
-  POST /call/detect   →  { "data": ["data:image/jpeg;base64,..."] }
+Gradio named API:
+  POST /gradio_api/call/analyze
+  POST /gradio_api/call/predict
+  POST /gradio_api/call/detect
+  GET /gradio_api/call/{operation}/{event_id}
 """
 
 import logging
@@ -396,13 +392,8 @@ with gr.Blocks(title="BlueWaste YOLO Analyzer", theme=gr.themes.Soft()) as demo:
     gr.Markdown("""
     ---
     ### API Usage
-    ```bash
-    # Named call API (Gradio 4.x+)
-    curl -X POST https://ishuualt-bluewaste-yolo26.hf.space/call/analyze \\
-      -H "Content-Type: application/json" \\
-      -d '{"data": ["data:image/jpeg;base64,<base64>"]}'
-    # Then GET /call/analyze/<event_id> for result
-    ```
+    Submit an image as Gradio `FileData` to `/gradio_api/call/analyze`, then
+    read the result from `/gradio_api/call/analyze/{event_id}`.
     """)
 
 demo.queue(max_size=QUEUE_MAX_SIZE).launch()

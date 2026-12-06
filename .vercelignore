@@ -2,3 +2,9 @@
 .env.local
 .env.*.local
 node_modules/
+/submission/
+/bluewaste-landing/
+/out/
+/tmp/
+/docs/IT411_FinalProject_Adcan_Allonar_Rebaja.docx
+/docs/IT411_FinalProject_Adcan_Allonar_Rebaja.pdf

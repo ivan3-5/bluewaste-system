@@ -120,8 +120,10 @@ export async function requestYolo(
   const url = new URL(configuredUrl);
   const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   try {
-    if (url.protocol === "https:" && url.hostname.endsWith(".hf.space")) {
-      return await requestGradio(url, image, token?.trim(), signal);
+    const isHuggingFaceSpace = url.protocol === "https:" && url.hostname.endsWith(".hf.space");
+    const isGradioEndpoint = /\/gradio_api\/call\/analyze\/?$/.test(url.pathname);
+    if (isHuggingFaceSpace || isGradioEndpoint) {
+      return await requestGradio(url, image, isHuggingFaceSpace ? token?.trim() : undefined, signal);
     }
 
     const form = new FormData();

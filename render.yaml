@@ -4,9 +4,7 @@ services:
     env: python
     rootDir: yolo-fastapi-sample
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    startCommand: GRADIO_SERVER_NAME=0.0.0.0 GRADIO_SERVER_PORT="$PORT" python app.py
     envVars:
       - key: PYTHON_VERSION
         value: 3.10.0
-      - key: GOOGLE_CLOUD_API_KEY
-        sync: false

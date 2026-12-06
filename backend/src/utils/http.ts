@@ -61,6 +61,9 @@ export function handleControllerError(
   if (message === "Email already registered" || message === "Email already in use") {
     return sendError(res, 409, message, "EMAIL_TAKEN");
   }
+  if (message === "This report has changed. Refresh and try again.") {
+    return sendError(res, 409, message, "REPORT_STATUS_CONFLICT");
+  }
   if (message.startsWith("Cannot mark cleanup schedule as completed:") ||
       message === "This schedule status has changed. Refresh and try again.") {
     return sendError(res, 409, message, "SCHEDULE_STATUS_CONFLICT");
