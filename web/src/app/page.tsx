@@ -6,7 +6,6 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { accountHome } from "@/lib/account-home";
 import { useAuth } from "@/providers/AuthProvider";
-import { LandingResources, androidDownloadUrl } from "@/components/LandingResources";
 import {
   MapPin,
   BarChart3,
@@ -134,7 +133,7 @@ export default function HomePage() {
               </span>
             </Link>
 
-            <nav className="hidden md:flex items-center text-sm font-medium text-gray-600">
+            <nav className="hidden md:flex items-center gap-1 text-sm font-medium text-gray-600">
               <a
                 href="#how-it-works"
                 className="px-4 py-2 rounded-lg hover:bg-gray-50 hover:text-gray-900 transition-all duration-200"
@@ -147,10 +146,6 @@ export default function HomePage() {
               >
                 Features
               </a>
-                <a href="#screenshots" onClick={() => setMobileMenuOpen(false)} className="block rounded-lg px-3 py-2 hover:bg-gray-50">Screenshots</a>
-                <a href="#download" onClick={() => setMobileMenuOpen(false)} className="block rounded-lg px-3 py-2 hover:bg-gray-50">Android</a>
-              <a href="#screenshots" className="px-4 py-2 rounded-lg hover:bg-gray-50">Screenshots</a>
-              <a href="#download" className="px-4 py-2 rounded-lg hover:bg-gray-50">Android</a>
             </nav>
 
             <div className="hidden md:flex items-center space-x-3">
@@ -285,8 +280,8 @@ export default function HomePage() {
                     <ArrowRight className="w-4 h-4" />
                   </Button>
                 </Link>
-                <Button asChild size="lg" variant="outline" className="h-12 px-8 text-base font-semibold">
-                  <a href={androidDownloadUrl ?? "#download"}>{androidDownloadUrl ? "Download APK" : "Android installation"}</a>
+                <Button asChild size="lg" variant="outline" className="h-12 px-8 text-base font-semibold border-gray-200 text-gray-700 hover:bg-gray-50 hover:border-gray-300">
+                  <a href="#how-it-works">How It Works</a>
                 </Button>
               </div>
 
@@ -305,11 +300,12 @@ export default function HomePage() {
 
             <div className="relative flex items-center justify-center lg:-mr-6">
               <Image
-                src="/previews/lgu-dashboard.webp"
-                alt="BlueWaste LGU dashboard showing report counts and waste analytics"
-                width={1035}
-                height={518}
-                className="w-full h-auto rounded-2xl border border-slate-200 shadow-lg"
+                src="/hero-right-image.png"
+                alt="BlueWaste mobile reporting, admin dashboard, and coastal cleanup workflow illustration"
+                width={1200}
+                height={800}
+                sizes="(max-width: 1024px) 100vw, 50vw"
+                className="w-full max-w-[560px] lg:max-w-none h-auto object-contain mix-blend-multiply drop-shadow-[0_18px_36px_rgba(15,23,42,0.08)]"
                 priority
                 unoptimized
               />
@@ -404,8 +400,6 @@ export default function HomePage() {
           </div>
         </div>
       </section>
-
-      <LandingResources />
 
       {/* ── CTA Banner ── */}
       <section className="py-20 sm:py-24 relative overflow-hidden bg-gray-50">
@@ -528,7 +522,7 @@ export default function HomePage() {
                   </li>
                 )}
                 <li>
-                  <a href="#download" className="hover:text-primary transition-colors">Installation and resources</a>
+                  <a href="#features" className="hover:text-primary transition-colors">Features</a>
                 </li>
               </ul>
             </div>
