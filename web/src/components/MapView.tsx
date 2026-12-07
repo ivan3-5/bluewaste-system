@@ -5,8 +5,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { canScheduleReport } from "@/lib/schedule-reports";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-// leaflet-draw is imported dynamically inside the map useEffect (client-only)
-// to ensure L is fully initialised before the plugin patches it.
+import "leaflet-draw";
+import "leaflet-draw/dist/leaflet.draw.css";
 import "leaflet.markercluster";
 import "leaflet.markercluster/dist/MarkerCluster.css";
 import "leaflet.markercluster/dist/MarkerCluster.Default.css";
@@ -17,6 +17,7 @@ import {
 import { getStatusColor, CleanupRadiusGroup } from "@/types";
 import { DASHBOARD_PERIODS, DEFAULT_DASHBOARD_RANGE, type DashboardRange } from "@/lib/dashboard-period";
 import { useAuth } from "@/providers/AuthProvider";
+import { useCreateReportingZone } from "@/hooks/useReportingZones";
 import api from "@/lib/api";
 import { cn, formatDateTime } from "@/lib/utils";
 import {
@@ -439,7 +440,6 @@ export default function MapView({
   const {
     useReportingZones,
     useUpdateReportingZone,
-    useCreateReportingZone,
     useDeleteReportingZone,
   } = reportingZonesHook || {};
   const zonesQuery = useReportingZones
@@ -466,9 +466,7 @@ export default function MapView({
   const updateZoneMutation = useUpdateReportingZone
     ? useUpdateReportingZone()
     : null;
-  const createZoneMutation = useCreateReportingZone
-    ? useCreateReportingZone()
-    : null;
+  const { mutateAsync: createZone, isPending: isSavingZone } = useCreateReportingZone();
   const deleteZoneMutation = useDeleteReportingZone
     ? useDeleteReportingZone()
     : null;
@@ -505,7 +503,6 @@ export default function MapView({
   const zoneLayersRef = useRef<L.LayerGroup | null>(null);
   const zoneEditableGroupRef = useRef<L.FeatureGroup | null>(null);
   const editControlRef = useRef<any>(null);
-  const drawControlRef = useRef<any>(null);
   const zoneDrawnGroupRef = useRef<L.FeatureGroup | null>(null);
 
   // ── Fetch grouped incident data ─────────────────────────────────────────────
@@ -594,13 +591,6 @@ export default function MapView({
     zoneEditableGroupRef.current = zoneEditableGroup;
     zoneDrawnGroupRef.current = zoneDrawnGroup;
     mapRef.current = map;
-
-    Promise.all([
-      import("leaflet-draw"),
-      import("leaflet-draw/dist/leaflet.draw.css" as any),
-    ]).catch(() => {
-      console.warn("leaflet-draw failed to load — zone drawing will be unavailable.");
-    });
 
     // Handle responsive container resizing & dimension recalculations cleanly
     let rafId: number | null = null;
@@ -726,104 +716,54 @@ export default function MapView({
   }, [isEditingZone, selectedZoneId, updateZoneMutation]);
 
   useEffect(() => {
-    if (!mapRef.current) return;
     const map = mapRef.current;
+    const drawnGroup = zoneDrawnGroupRef.current;
+    if (!map || !drawnGroup || !isDrawingZone || !isLguAdmin || hideControls) return;
 
-    if (drawControlRef.current) {
-      map.removeControl(drawControlRef.current);
-      drawControlRef.current = null;
-    }
-
-    if (!isDrawingZone) return;
-
-    const DrawControl = (L as any).Control?.Draw;
-    if (!DrawControl) return;
-
-    drawControlRef.current = new DrawControl({
-      position: "topright",
-      draw: {
-        polygon: {
-          allowIntersection: false,
-          showArea: true,
-          shapeOptions: {
-            color: "#0ea5e9",
-            weight: 2,
-            fillColor: "#38bdf8",
-            fillOpacity: 0.12,
-          },
-        },
-        polyline: false,
-        rectangle: false,
-        circle: false,
-        circlemarker: false,
-        marker: false,
+    const polygon = new L.Draw.Polygon(map as L.DrawMap, {
+      allowIntersection: false,
+      showArea: true,
+      shapeOptions: {
+        color: "#0ea5e9",
+        weight: 2,
+        fillColor: "#38bdf8",
+        fillOpacity: 0.12,
       },
-      edit: false,
     });
 
-    map.addControl(drawControlRef.current);
+    const handleDrawStop = () => setIsDrawingZone(false);
+    const handleCreated = async (event: L.LeafletEvent) => {
+      if (!("layer" in event) || !(event.layer instanceof L.Polygon)) return;
 
-    const handleCreated = async (ev: any) => {
-      if (ev.layerType !== "polygon") return;
-
-      const layer = ev.layer as L.Polygon;
-      if (zoneDrawnGroupRef.current) {
-        zoneDrawnGroupRef.current.clearLayers();
-        zoneDrawnGroupRef.current.addLayer(layer);
-      }
-
-      const latlngs = (layer.getLatLngs()[0] as L.LatLng[]).map((ll) => ({
+      const layer = event.layer;
+      drawnGroup.addLayer(layer);
+      const coordinates = (layer.getLatLngs()[0] as L.LatLng[]).map((ll) => ({
         lat: ll.lat,
         lng: ll.lng,
       }));
 
-      const zoneName = window.prompt("Enter a name for this coastal zone");
-      if (!zoneName || !zoneName.trim()) {
-        zoneDrawnGroupRef.current?.clearLayers();
-        return;
-      }
-
       try {
-        if (createZoneMutation) {
-          const created = await createZoneMutation.mutateAsync({
-            name: zoneName.trim(),
-            coordinates: latlngs,
-          });
-          if (created?.id) {
-            setSelectedZoneId(created.id);
-          }
-        } else {
-          const response = await fetch("/reporting-zones", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              name: zoneName.trim(),
-              coordinates: latlngs,
-            }),
-          });
-          const created = await response.json();
-          if (created?.id) {
-            setSelectedZoneId(created.id);
-          }
-        }
-
-        setIsDrawingZone(false);
-        zoneDrawnGroupRef.current?.clearLayers();
+        const name = window.prompt("Enter a name for this coastal zone")?.trim();
+        if (!name) return;
+        const created = await createZone({ name, coordinates });
+        setSelectedZoneId(created.id);
       } catch {
         window.alert("Failed to create coastal zone. Please try again.");
+      } finally {
+        drawnGroup.removeLayer(layer);
       }
     };
 
-    map.on("draw:created", handleCreated);
+    map.on(L.Draw.Event.CREATED, handleCreated);
+    map.on(L.Draw.Event.DRAWSTOP, handleDrawStop);
+    polygon.enable();
 
     return () => {
-      map.off("draw:created", handleCreated);
-      if (drawControlRef.current) {
-        map.removeControl(drawControlRef.current);
-        drawControlRef.current = null;
-      }
+      map.off(L.Draw.Event.CREATED, handleCreated);
+      map.off(L.Draw.Event.DRAWSTOP, handleDrawStop);
+      polygon.disable();
     };
-  }, [isDrawingZone, createZoneMutation]);
+  }, [isDrawingZone, isLguAdmin, hideControls, createZone, center, zoom]);
 
   useEffect(() => {
     if (!mapRef.current) return;
@@ -1129,7 +1069,9 @@ export default function MapView({
               {isLguAdmin && (
                 <>
                   <button
-                    className={`rounded-lg px-3 py-2 text-xs font-semibold transition ${isDrawingZone
+                    disabled={isSavingZone}
+                    aria-pressed={isDrawingZone}
+                    className={`rounded-lg px-3 py-2 text-xs font-semibold transition disabled:opacity-50 ${isDrawingZone
                         ? "bg-[hsl(var(--primary))] text-white hover:opacity-90"
                         : "border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
                       }`}
@@ -1198,9 +1140,11 @@ export default function MapView({
           </div>
 
           <p role="status" className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-            {isDrawingZone
-              ? "Drawing mode enabled: click to plot polygon vertices on the map."
-              : isEditingZone
+            {isSavingZone
+              ? "Saving zone…"
+              : isDrawingZone
+                ? "Click the map to add at least three points, then click the first point to close the zone."
+                : isEditingZone
                 ? "Editing mode enabled: drag vertices to adjust the selected zone boundary."
                 : isDatePending
                   ? "Updating report locations…"
