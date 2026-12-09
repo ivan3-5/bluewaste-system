@@ -6,7 +6,7 @@ import { useAuth } from "@/providers/AuthProvider";
 import { useUnreadCount } from "@/hooks/useNotifications";
 import Link from "next/link";
 import Image from "next/image";
-import { Menu, X, LogOut, User, Bell } from "lucide-react";
+import { Menu, X, LogOut, User, Settings } from "lucide-react";
 import { LiveNotificationProvider } from "@/contexts/LiveNotificationContext";
 import { LiveNotificationPanel } from "@/components/LiveNotificationPanel";
 import { CitizenLayoutSkeleton } from "@/components/skeletons/page-skeletons";
@@ -143,6 +143,14 @@ export default function CitizenLayout({
                         {user.email}
                       </p>
                     </div>
+                    <Link
+                      href="/citizen/profile"
+                      onClick={() => setProfileOpen(false)}
+                      className="w-full flex items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 transition-colors text-left"
+                    >
+                      <Settings className="w-4 h-4" />
+                      Settings
+                    </Link>
                     <button
                       onClick={() => {
                         setProfileOpen(false);
@@ -164,7 +172,11 @@ export default function CitizenLayout({
                 href="/citizen/notifications"
                 className="h-9 w-9 flex items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 p-1.5"
               />
-              <button className="p-1 rounded-full bg-blue-100 text-blue-700">
+              <Link
+                href="/citizen/profile"
+                title="Account Settings"
+                className="p-1 rounded-full bg-blue-100 text-blue-700"
+              >
                 {user.avatarUrl ? (
                   <Image
                     src={user.avatarUrl}
@@ -176,7 +188,7 @@ export default function CitizenLayout({
                 ) : (
                   <User className="w-5 h-5" />
                 )}
-              </button>
+              </Link>
               <button
                 onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
                 title="Toggle menu"
@@ -219,6 +231,18 @@ export default function CitizenLayout({
                     </Link>
                   );
                 })}
+                <Link
+                  href="/citizen/profile"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
+                    pathname === "/citizen/profile"
+                      ? "bg-blue-50 text-blue-700"
+                      : "text-gray-600 hover:bg-gray-50 hover:text-gray-800"
+                  }`}
+                >
+                  <Settings className="w-4 h-4" />
+                  Settings
+                </Link>
                 <button
                   onClick={() => {
                     setMobileMenuOpen(false);
