@@ -32,6 +32,15 @@ export interface ValidationResult {
   field?: string;
 }
 
+export function getScheduleLocationPrefill(address: string) {
+  const locationName = address.trim().slice(0, 300).trimEnd();
+  const shortLocation = locationName.split(",").slice(0, 2).join(",").trim();
+  return {
+    locationName,
+    title: shortLocation ? `Coastal Cleanup - ${shortLocation}`.slice(0, 200).trimEnd() : "Coastal Cleanup",
+  };
+}
+
 // Helper to automatically extract and format the Target Barangay based on Location Name
 export function detectBarangayFromLocation(locationStr: string): string {
   if (!locationStr || !locationStr.trim()) return "";
@@ -83,7 +92,7 @@ export function validateScheduleDetails(
     description: string;
     reportIds: string[];
   },
-  displayedReports: { id: string }[] = [],
+  displayedReports?: { id: string }[],
   isEditing = false,
 ): ValidationResult {
   const title = formData.title.trim();
@@ -107,7 +116,7 @@ export function validateScheduleDetails(
       field: "locationName",
     };
   }
-  if (location.length > 300) {
+  if (location.length > 300 || formData.barangay.trim().length > 300) {
     return {
       valid: false,
       error: "Enter a coastal location of up to 300 characters.",
@@ -140,10 +149,8 @@ export function validateScheduleDetails(
     };
   }
   if (
-    displayedReports.length > 0 &&
-    formData.reportIds.some(
-      (id) => !displayedReports.some((report) => report.id === id),
-    )
+    displayedReports &&
+    formData.reportIds.some((id) => !displayedReports.some((report) => report.id === id))
   ) {
     return {
       valid: false,

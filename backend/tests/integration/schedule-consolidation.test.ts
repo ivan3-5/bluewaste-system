@@ -7,6 +7,8 @@ import { validate } from "../../src/middleware/validate";
 import { createScheduleSchema } from "../../src/validators/schedule.validator";
 import { NotificationService } from "../../src/services/notification.service";
 import { ScheduleController } from "../../src/controllers/schedule.controller";
+import { ReportCrudService } from "../../src/services/report-crud.service";
+import { ReportDedupService } from "../../src/services/report-dedup.service";
 
 vi.mock("../../src/services/notification.service", () => ({
   NotificationService: {
@@ -116,6 +118,30 @@ describe("Schedule Consolidation Service", () => {
       expect(next).not.toHaveBeenCalled();
     } finally {
       write.mockRestore();
+    }
+  });
+
+  it("rejects marking a report as scheduled without creating a cleanup", async () => {
+    prismaMock.report.findFirst.mockResolvedValue(report1 as never);
+    await expect(ReportCrudService.updateStatus(report1.id, ReportStatus.CLEANUP_SCHEDULED, "admin-1"))
+      .rejects.toThrow("Use Schedule Cleanup to create and link a cleanup schedule.");
+    expect(prismaMock.report.update).not.toHaveBeenCalled();
+  });
+
+  it("restores an unlinked report to Verified without changing other reports in its incident", async () => {
+    prismaMock.report.findFirst.mockResolvedValue({
+      ...report1,
+      reporterId: null,
+      status: ReportStatus.CLEANUP_SCHEDULED,
+    } as never);
+    prismaMock.report.update.mockResolvedValue(report1 as never);
+    const propagate = vi.spyOn(ReportDedupService, "propagateStatusToSiblings");
+    try {
+      await expect(ReportCrudService.updateStatus(report1.id, ReportStatus.VERIFIED, "admin-1"))
+        .resolves.toMatchObject({ changed: true, report: { status: ReportStatus.VERIFIED } });
+      expect(propagate).not.toHaveBeenCalled();
+    } finally {
+      propagate.mockRestore();
     }
   });
 

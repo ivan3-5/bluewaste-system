@@ -16,6 +16,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { useAuth } from "@/providers/AuthProvider";
 import { useUpdateReportStatus } from "@/hooks/useReports";
 import { getApiErrorMessage } from "@/lib/apiError";
+import { getManualReportStatuses } from "@/lib/schedule-reports";
 import { cn } from "@/lib/utils";
 import {
   Select,
@@ -32,15 +33,6 @@ type ReportsTableProps = {
   reports: AdminReport[];
   compact?: boolean;
   showControls?: boolean;
-};
-
-const STATUS_FLOW: Record<AdminReportStatus, AdminReportStatus[]> = {
-  PENDING: ["VERIFIED"],
-  VERIFIED: ["CLEANUP_SCHEDULED"],
-  CLEANUP_SCHEDULED: ["IN_PROGRESS"],
-  IN_PROGRESS: ["CLEANED", "REJECTED"],
-  CLEANED: [],
-  REJECTED: [],
 };
 
 const STATUS_TRIGGER_STYLES: Record<AdminReportStatus, string> = {
@@ -136,7 +128,7 @@ export function ReportsTable({
   ) => {
     if (!nextStatus || nextStatus === report.status) return;
 
-    const allowedStatuses = STATUS_FLOW[report.status] || [];
+    const allowedStatuses = getManualReportStatuses(report.status, report.cleanupScheduleId);
     if (!allowedStatuses.includes(nextStatus)) return;
 
     setSavingStatusReportId(report.id);
@@ -298,7 +290,7 @@ export function ReportsTable({
               pagination.paginatedItems.map((report) => {
                 const currentStatus = statusDrafts[report.id] ?? report.status;
                 const isSaving = savingStatusReportId === report.id;
-                const allowedStatuses = STATUS_FLOW[report.status] || [];
+                const allowedStatuses = getManualReportStatuses(report.status, report.cleanupScheduleId);
 
                 return (
                   <tr key={report.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition-colors">

@@ -52,6 +52,7 @@ import {
   WIZARD_STEPS,
   ValidationResult,
   detectBarangayFromLocation,
+  getScheduleLocationPrefill,
   validateScheduleDetails,
   validateScheduleEquipment,
   validateScheduleWorkers,
@@ -73,7 +74,6 @@ interface ScheduleFormProps {
   onSubmit: (data: any) => Promise<void>;
   initialData?: any;
   initialReportId?: string;
-  workers: ScheduleWorkerOption[];
   isEditing?: boolean;
 }
 
@@ -111,7 +111,6 @@ export function ScheduleForm({
   onSubmit,
   initialData,
   initialReportId,
-  workers,
   isEditing = false,
 }: ScheduleFormProps) {
   const [loading, setLoading] = useState(false);
@@ -147,7 +146,18 @@ export function ScheduleForm({
     equipment: [] as string[],
   });
 
-  const { data: eligibleReports = [] } = useQuery({
+  const workersQuery = useQuery({
+    queryKey: ["workers", "schedule-options"],
+    queryFn: async ({ signal }) => {
+      const { data } = await api.get<ScheduleWorkerOption[]>("/users/field-workers", { signal });
+      return data;
+    },
+    enabled: isOpen,
+    staleTime: 0,
+  });
+  const workers = workersQuery.data ?? [];
+
+  const eligibleReportsQuery = useQuery({
     queryKey: ["reports", "eligible-for-schedule"],
     queryFn: async () => {
       // Query verified reports with hasCleanupSchedule=false so reports already assigned to other schedules are not fetched
@@ -159,6 +169,7 @@ export function ScheduleForm({
     },
     enabled: isOpen,
   });
+  const eligibleReports = eligibleReportsQuery.data ?? [];
 
   const reportInList = eligibleReports.find((report) => report.id === initialReportId);
   const initialReportQuery = useQuery({
@@ -295,17 +306,17 @@ export function ScheduleForm({
         report.address.trim() &&
         !report.address.toLowerCase().startsWith("waste report")
       ) {
-        return report.address.trim();
+        return getScheduleLocationPrefill(report.address).locationName;
       }
       if (geocodedAddresses[report.id]) {
-        return geocodedAddresses[report.id];
+        return getScheduleLocationPrefill(geocodedAddresses[report.id]).locationName;
       }
       if (
         report.title &&
         report.title.trim() &&
         !report.title.toLowerCase().startsWith("waste report")
       ) {
-        return report.title.trim();
+        return getScheduleLocationPrefill(report.title).locationName;
       }
       return "";
     },
@@ -409,7 +420,9 @@ export function ScheduleForm({
   useEffect(() => {
     if (!isOpen || isEditing || !initialReport) return;
     const address = initialReport.address?.trim();
-    const location = address && !address.toLowerCase().startsWith("waste report") ? address : "";
+    const prefill = getScheduleLocationPrefill(
+      address && !address.toLowerCase().startsWith("waste report") ? address : "",
+    );
     setFormData((previous) => {
       if (previous.reportIds.length > 0) return previous;
       return {
@@ -417,9 +430,9 @@ export function ScheduleForm({
         reportIds: [initialReport.id],
         latitude: initialReport.latitude,
         longitude: initialReport.longitude,
-        locationName: previous.locationName || location,
-        barangay: previous.barangay || detectBarangayFromLocation(location),
-        title: previous.title || (location ? `Coastal Cleanup - ${location.split(",")[0]}`.slice(0, 200) : "Coastal Cleanup"),
+        locationName: previous.locationName || prefill.locationName,
+        barangay: previous.barangay || detectBarangayFromLocation(prefill.locationName),
+        title: previous.title || prefill.title,
       };
     });
   }, [isOpen, isEditing, initialReport]);
@@ -460,8 +473,7 @@ export function ScheduleForm({
               updatedLoc = res;
               updatedBarangay = updatedBarangay || detectBarangayFromLocation(res);
               if (!updatedTitle || updatedTitle === "Coastal Cleanup Operation") {
-                const shortLoc = res.split(",").slice(0, 2).join(",").trim();
-                updatedTitle = `Coastal Cleanup - ${shortLoc || res}`;
+                updatedTitle = getScheduleLocationPrefill(res).title;
               }
             }
           }
@@ -593,8 +605,7 @@ export function ScheduleForm({
         prev.title.startsWith("Coastal Cleanup - ")
       ) {
         if (newLocationName) {
-          const shortLoc = newLocationName.split(",").slice(0, 2).join(",").trim();
-          updatedTitle = `Coastal Cleanup - ${shortLoc || newLocationName}`;
+          updatedTitle = getScheduleLocationPrefill(newLocationName).title;
         }
       }
 
@@ -1221,6 +1232,12 @@ export function ScheduleForm({
                       : ""
                       }`}
                   >
+                    {eligibleReportsQuery.isError && (
+                      <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">
+                        {getApiErrorMessage(eligibleReportsQuery.error, "Could not load verified reports.")}
+                        {" "}<button type="button" onClick={() => void eligibleReportsQuery.refetch()} className="underline">Retry</button>
+                      </p>
+                    )}
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <Label className="text-xs font-bold text-gray-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
@@ -1986,9 +2003,16 @@ export function ScheduleForm({
                       : "border-gray-200 dark:border-slate-800"
                       }`}
                   >
-                    {workers.length === 0 ? (
+                    {workersQuery.isLoading ? (
+                      <p role="status" className="p-8 text-center text-xs">Loading active field workers…</p>
+                    ) : workersQuery.isError ? (
+                      <p role="alert" className="p-8 text-center text-xs text-rose-600 dark:text-rose-400">
+                        {getApiErrorMessage(workersQuery.error, "Could not load field workers.")}
+                        {" "}<button type="button" onClick={() => void workersQuery.refetch()} className="underline">Retry</button>
+                      </p>
+                    ) : workers.length === 0 ? (
                       <div className="p-8 text-xs text-gray-500 dark:text-slate-400 text-center">
-                        No field workers registered.
+                        No active field workers are available.
                       </div>
                     ) : (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

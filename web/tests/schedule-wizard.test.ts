@@ -4,7 +4,19 @@ import {
   validateScheduleEquipment,
   validateScheduleWorkers,
   detectBarangayFromLocation,
+  getScheduleLocationPrefill,
 } from "@/lib/schedule-validation";
+import { canScheduleReport, getManualReportStatuses } from "@/lib/schedule-reports";
+
+describe("report scheduling actions", () => {
+  it("uses the scheduling form for verified reports and exposes a recovery for unlinked reports", () => {
+    expect(getManualReportStatuses("VERIFIED")).not.toContain("CLEANUP_SCHEDULED");
+    expect(canScheduleReport({ status: "VERIFIED" })).toBe(true);
+    expect(getManualReportStatuses("CLEANUP_SCHEDULED")).toEqual(["VERIFIED"]);
+    expect(getManualReportStatuses("CLEANUP_SCHEDULED", "schedule-id")).toEqual(["IN_PROGRESS"]);
+    expect(canScheduleReport({ status: "VERIFIED", cleanupScheduleId: "schedule-id" })).toBe(false);
+  });
+});
 
 describe("Schedule Wizard Step Validations", () => {
   const futureDate = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 16);
@@ -22,6 +34,17 @@ describe("Schedule Wizard Step Validations", () => {
   const validDisplayedReports = [{ id: "report-1" }, { id: "report-2" }];
 
   describe("Step 1: Operation Details Validation", () => {
+    it("prefills long report addresses within the schedule field limits", () => {
+      const prefill = getScheduleLocationPrefill("Coastal frontage ".repeat(25));
+      expect(prefill.title.length).toBeLessThanOrEqual(200);
+      expect(prefill.locationName.length).toBeLessThanOrEqual(300);
+      expect(validateScheduleDetails({ ...validStep1Form, ...prefill }, validDisplayedReports).valid).toBe(true);
+    });
+
+    it("rejects a selection when all previously available reports disappeared", () => {
+      expect(validateScheduleDetails(validStep1Form, []).field).toBe("reportIds");
+    });
+
     it("fails when title is empty or less than 3 characters", () => {
       const emptyTitle = validateScheduleDetails({ ...validStep1Form, title: "" }, validDisplayedReports);
       expect(emptyTitle.valid).toBe(false);

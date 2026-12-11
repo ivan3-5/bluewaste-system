@@ -174,7 +174,6 @@ export function GoogleMapsLink({
 export function ScheduleCleanupButton({
   reportId,
   status,
-  isAlreadyScheduled,
   cleanupScheduleId,
   latitude,
   longitude,
@@ -183,7 +182,6 @@ export function ScheduleCleanupButton({
 }: {
   reportId?: string;
   status: AdminReportStatus;
-  isAlreadyScheduled: boolean;
   cleanupScheduleId?: string | null;
   latitude?: number;
   longitude?: number;
@@ -194,14 +192,12 @@ export function ScheduleCleanupButton({
     return null;
   }
 
-  if (isAlreadyScheduled) {
+  if (cleanupScheduleId) {
     return (
       <Link
-        href={cleanupScheduleId
-          ? `/dashboard/schedules?scheduleId=${encodeURIComponent(cleanupScheduleId)}`
-          : "/dashboard/schedules"}
+        href={`/dashboard/schedules?scheduleId=${encodeURIComponent(cleanupScheduleId)}`}
         className={`inline-flex items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/40 px-3 py-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/40 transition shadow-2xs ${className}`}
-        title={cleanupScheduleId ? "View schedule details" : "View cleanup schedules"}
+        title="View schedule details"
       >
         <CheckCircle2 className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
         <span>Scheduled</span>
@@ -220,7 +216,9 @@ export function ScheduleCleanupButton({
         title={
           status === "PENDING"
             ? "Report status is Pending. Verify report before scheduling cleanup."
-            : "Only verified reports can be scheduled for cleanup."
+            : status === "CLEANUP_SCHEDULED"
+              ? "This report has no linked cleanup. Set it back to Verified to schedule it."
+              : "Only verified reports can be scheduled for cleanup."
         }
         className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800/60 px-3 py-1.5 text-xs font-semibold text-slate-400 dark:text-slate-500 opacity-60 cursor-not-allowed shadow-none select-none transition ${className}`}
       >
@@ -248,7 +246,6 @@ export function ScheduleCleanupButton({
 export function ReportDetailActionHub({
   reportId,
   initialStatus,
-  isAlreadyScheduled,
   cleanupScheduleId,
   reportLatitude,
   reportLongitude,
@@ -257,7 +254,6 @@ export function ReportDetailActionHub({
 }: {
   reportId: string;
   initialStatus: AdminReportStatus;
-  isAlreadyScheduled: boolean;
   cleanupScheduleId?: string | null;
   reportLatitude?: number;
   reportLongitude?: number;
@@ -271,15 +267,12 @@ export function ReportDetailActionHub({
     setCurrentStatus(initialStatus);
   }, [initialStatus]);
 
-  const isScheduled =
-    isAlreadyScheduled ||
-    ["CLEANUP_SCHEDULED", "IN_PROGRESS"].includes(currentStatus);
-
   return (
     <div className="flex flex-wrap items-center gap-2 shrink-0 pt-2 lg:pt-0 border-t border-slate-100 dark:border-slate-800 lg:border-t-0">
       <ReportStatusUpdater
         reportId={reportId}
         initialStatus={initialStatus}
+        cleanupScheduleId={cleanupScheduleId}
         compact
         onStatusChange={setCurrentStatus}
       />
@@ -289,7 +282,6 @@ export function ReportDetailActionHub({
       <ScheduleCleanupButton
         reportId={reportId}
         status={currentStatus}
-        isAlreadyScheduled={isScheduled}
         cleanupScheduleId={cleanupScheduleId}
         latitude={reportLatitude}
         longitude={reportLongitude}

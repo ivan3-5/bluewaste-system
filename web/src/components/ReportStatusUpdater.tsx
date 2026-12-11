@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useUpdateReportStatus } from "@/hooks/useReports";
 import { getApiErrorMessage } from "@/lib/apiError";
+import { getManualReportStatuses } from "@/lib/schedule-reports";
 import {
   ADMIN_REPORT_STATUS_LABELS,
   type AdminReportStatus,
@@ -18,15 +19,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useLiveNotifications } from "@/contexts/LiveNotificationContext";
-
-const STATUS_FLOW: Record<AdminReportStatus, AdminReportStatus[]> = {
-  PENDING: ["VERIFIED"],
-  VERIFIED: ["CLEANUP_SCHEDULED"],
-  CLEANUP_SCHEDULED: ["IN_PROGRESS"],
-  IN_PROGRESS: ["CLEANED", "REJECTED"],
-  CLEANED: [],
-  REJECTED: [],
-};
 
 const STATUS_TRIGGER_STYLES: Record<AdminReportStatus, string> = {
   PENDING: "border-amber-200/90 bg-amber-50/80 text-amber-700 hover:bg-amber-100/70 focus:ring-amber-400 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-950/60",
@@ -49,12 +41,14 @@ const STATUS_DOT_COLORS: Record<AdminReportStatus, string> = {
 export function ReportStatusUpdater({
   reportId,
   initialStatus,
+  cleanupScheduleId,
   compact = false,
   className = "",
   onStatusChange,
 }: {
   reportId: string;
   initialStatus: AdminReportStatus;
+  cleanupScheduleId?: string | null;
   compact?: boolean;
   className?: string;
   onStatusChange?: (nextStatus: AdminReportStatus) => void;
@@ -67,8 +61,8 @@ export function ReportStatusUpdater({
   const [message, setMessage] = useState("");
 
   const allowedStatuses = useMemo(
-    () => STATUS_FLOW[initialStatus] ?? [],
-    [initialStatus],
+    () => getManualReportStatuses(initialStatus, cleanupScheduleId),
+    [initialStatus, cleanupScheduleId],
   );
   const isFinalStatus = allowedStatuses.length === 0;
 
@@ -86,6 +80,7 @@ export function ReportStatusUpdater({
 
     try {
       await updateStatus({ id: reportId, status: nextStatus });
+      onStatusChange?.(nextStatus);
 
       const successMsg = `Report status updated to ${ADMIN_REPORT_STATUS_LABELS[nextStatus]}.`;
       setMessage(successMsg);
@@ -126,7 +121,6 @@ export function ReportStatusUpdater({
         onValueChange={(nextVal) => {
           const nextStatus = nextVal as AdminReportStatus;
           setStatus(nextStatus);
-          onStatusChange?.(nextStatus);
           void saveStatus(nextStatus);
         }}
       >

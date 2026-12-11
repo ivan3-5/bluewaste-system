@@ -7,7 +7,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { CleanupSchedule } from "@/types";
 import api from "@/lib/api";
 import { ScheduleList } from "@/components/schedules/ScheduleList";
-import type { ScheduleWorkerOption } from "@/components/schedules/ScheduleForm";
+import { getScheduleLocationPrefill } from "@/lib/schedule-validation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -71,10 +71,7 @@ function SchedulesDashboard() {
   const reportLocation = reportId ? params.get("locationName")?.trim() : undefined;
   const reportPrefill = useMemo(() => {
     if (!reportLocation || reportLocation.toLowerCase().startsWith("waste report")) return null;
-    return {
-      locationName: reportLocation.slice(0, 300),
-      title: `Coastal Cleanup - ${reportLocation.split(",").slice(0, 2).join(",").trim()}`.slice(0, 200),
-    };
+    return getScheduleLocationPrefill(reportLocation);
   }, [reportLocation]);
   const { user } = useAuth();
   const queryClient = useQueryClient();
@@ -105,18 +102,12 @@ function SchedulesDashboard() {
         const lng = parseFloat(params.get("lng") || "") || 125.6811;
         const barangay = params.get("barangay") || "";
         const locationName = params.get("locationName") || barangay || "";
-        const shortLoc =
-          locationName.split(",").slice(0, 2).join(",").trim() ||
-          locationName ||
-          barangay ||
-          "Coastal Area";
         setEditingSchedule({
           reportIds,
           latitude: lat,
           longitude: lng,
-          barangay,
-          locationName,
-          title: `Coastal Cleanup - ${shortLoc}`.slice(0, 200),
+          barangay: barangay.slice(0, 300),
+          ...getScheduleLocationPrefill(locationName),
         } as any);
         setIsFormOpen(true);
       }
@@ -169,14 +160,6 @@ function SchedulesDashboard() {
       router.replace("/dashboard/schedules", { scroll: false });
     }
   };
-
-  const { data: workers = [] } = useQuery({
-    queryKey: ["workers", "schedule-options"],
-    queryFn: async () => {
-      const res = await api.get<ScheduleWorkerOption[]>("/users/field-workers");
-      return res.data;
-    },
-  });
 
   // Mutations
   const createMutation = useMutation({
@@ -691,7 +674,6 @@ function SchedulesDashboard() {
           onSubmit={handleFormSubmit}
           initialReportId={editingSchedule ? undefined : reportId ?? undefined}
           initialData={editingSchedule ?? reportPrefill}
-          workers={workers}
           isEditing={!!editingSchedule && !!editingSchedule.id}
         />
       )}

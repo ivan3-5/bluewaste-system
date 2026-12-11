@@ -9,7 +9,7 @@ import { ReportSpamService } from "./report-spam.service";
 import { ReportDedupService } from "./report-dedup.service";
 import { ReportingZoneService, OUTSIDE_ZONE_MESSAGE } from "./reportingZone.service";
 import { ScheduleService } from "./schedule.service";
-import { CLEANED_TASK_LOCKED, CLEANUP_PROOF_REQUIRED, CLEANUP_TASK_NOT_IN_PROGRESS } from "../utils/http";
+import { CLEANED_TASK_LOCKED, CLEANUP_PROOF_REQUIRED, CLEANUP_TASK_NOT_IN_PROGRESS, REPORT_SCHEDULE_REQUIRED } from "../utils/http";
 import { ActivityLogService, formatActorName } from "./activity-log.service";
 
 type Viewer = {
@@ -387,6 +387,17 @@ export class ReportCrudService {
         }
       }
 
+      if (status === ReportStatus.CLEANUP_SCHEDULED) {
+        if (report.status === status && report.cleanupScheduleId) {
+          return { report, updatedReport: null, reporterNotification: null };
+        }
+        throw new Error(REPORT_SCHEDULE_REQUIRED);
+      }
+      if (status === ReportStatus.VERIFIED &&
+          report.status === ReportStatus.CLEANUP_SCHEDULED && report.cleanupScheduleId) {
+        throw new Error("This report has changed. Refresh and try again.");
+      }
+
       const action = status === ReportStatus.VERIFIED
         ? "REPORT_VERIFIED"
         : status === ReportStatus.REJECTED
@@ -478,19 +489,22 @@ export class ReportCrudService {
       console.warn("[dedup] Failed to sync incident status for report", reportId, syncError);
     }
 
-    // ── Propagate status to all sibling reports in the same incident ─────────
-    // When a report status changes, all grouped reports follow.
-    try {
-      const { updatedCount } = await ReportDedupService.propagateStatusToSiblings(
-        reportId,
-        status,
-        changedById,
-      );
-      if (updatedCount > 0) {
-        console.log(`[dedup] Propagated status "${status}" to ${updatedCount} sibling report(s) in the same incident.`);
+    // Recovering an unlinked report must leave existing cleanup work alone.
+    const restoredUnlinkedSchedule = status === ReportStatus.VERIFIED &&
+      report.status === ReportStatus.CLEANUP_SCHEDULED;
+    if (!restoredUnlinkedSchedule) {
+      try {
+        const { updatedCount } = await ReportDedupService.propagateStatusToSiblings(
+          reportId,
+          status,
+          changedById,
+        );
+        if (updatedCount > 0) {
+          console.log(`[dedup] Propagated status "${status}" to ${updatedCount} sibling report(s) in the same incident.`);
+        }
+      } catch (propagateError) {
+        console.warn("[dedup] Failed to propagate status to siblings for report", reportId, propagateError);
       }
-    } catch (propagateError) {
-      console.warn("[dedup] Failed to propagate status to siblings for report", reportId, propagateError);
     }
 
     // ── Automatic Cleanup Schedule Status Synchronization ───────────────────

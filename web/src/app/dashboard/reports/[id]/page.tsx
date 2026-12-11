@@ -74,9 +74,7 @@ export default async function ReportDetailPage({ params }: PageProps) {
     (image) => image.type === "CLEANUP"
   );
 
-  const isAlreadyScheduled =
-    Boolean(report.cleanupScheduleId) ||
-    ["CLEANUP_SCHEDULED", "IN_PROGRESS", "CLEANED"].includes(report.status);
+  const isAlreadyScheduled = Boolean(report.cleanupScheduleId);
 
   let displayLocationName = report.locationName;
   if (displayLocationName.toLowerCase().startsWith("waste report")) {
@@ -183,7 +181,6 @@ export default async function ReportDetailPage({ params }: PageProps) {
           <ReportDetailActionHub
             reportId={report.id}
             initialStatus={report.status}
-            isAlreadyScheduled={isAlreadyScheduled}
             cleanupScheduleId={report.cleanupScheduleId}
             reportLatitude={report.latitude}
             reportLongitude={report.longitude}
