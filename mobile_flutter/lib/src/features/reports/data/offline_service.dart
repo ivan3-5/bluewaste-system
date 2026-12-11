@@ -491,6 +491,12 @@ class OfflineService {
   Future<ReportRecord?> _findExistingReport(
     OfflineReportPayload payload,
   ) async {
+    final startedAt = DateTime.tryParse(
+      payload.data["submissionStartedAt"] as String? ?? "",
+    );
+    if (startedAt != null) {
+      return _reportService.findSubmittedReport(payload.data, startedAt);
+    }
     final queuedAt = DateTime.fromMicrosecondsSinceEpoch(
       int.tryParse(payload.id) ?? 0,
     );

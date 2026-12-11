@@ -57,7 +57,10 @@ class _Reports extends ReportService {
   });
 
   @override
-  Future<ReportRecord> createReportFromData(Map<String, dynamic> data) async {
+  Future<ReportRecord> createReportFromData(
+    Map<String, dynamic> data, {
+    CancelToken? cancelToken,
+  }) async {
     creates++;
     final create = onCreate;
     return create == null ? report : await create();
@@ -68,6 +71,7 @@ class _Reports extends ReportService {
     int page = 1,
     int limit = 20,
     String? status,
+    CancelToken? cancelToken,
   }) async => const PaginatedData(
     data: [],
     pagination: PaginationMeta(page: 1, limit: 20, total: 0, totalPages: 0),
@@ -472,7 +476,7 @@ void main() {
                     .singleWhere((field) => field.key == "clientUploadId")
                     .value,
               );
-              if (uploadIds.length == 1) {
+              if (uploadIds.length <= (status == 503 ? 3 : 1)) {
                 handler.reject(
                   DioException.badResponse(
                     statusCode: status,
@@ -496,17 +500,22 @@ void main() {
         ),
       );
 
-      final submission = await ReportService(dio).submitFullReport(
-        data: submissionData,
-        images: [XFile("assets/images/logo-final.png")],
-        offlineService: service,
-      );
+      final submission =
+          await ReportService(
+            dio,
+            submissionRetryDelay: const Duration(milliseconds: 5),
+          ).submitFullReport(
+            data: submissionData,
+            images: [XFile("assets/images/logo-final.png")],
+            offlineService: service,
+            onRetrying: () => expect(creates, 1),
+          );
       expect(creates, 1);
       final summary = await service.queueSummary();
       expect(summary.pending, 0);
       if (status == 503) {
         expect(submission.report?.id, "report-id");
-        expect(uploadIds, hasLength(2));
+        expect(uploadIds, hasLength(4));
         expect(uploadIds.toSet(), hasLength(1));
         expect(summary.failed, 0);
       } else {
@@ -526,7 +535,11 @@ void main() {
     () async {
       final dio = Dio(BaseOptions(baseUrl: "https://example.test/api"));
       addTearDown(dio.close);
-      final reportService = ReportService(dio);
+      final reportService = ReportService(
+        dio,
+        submissionRetryWindow: const Duration(milliseconds: 150),
+        submissionRetryDelay: const Duration(milliseconds: 5),
+      );
       final syncService = OfflineService(reportService, _Session());
       addTearDown(syncService.dispose);
       var online = false;
@@ -535,7 +548,7 @@ void main() {
       final uploadIds = <String>[];
       dio.interceptors.add(
         InterceptorsWrapper(
-          onRequest: (request, handler) {
+          onRequest: (request, handler) async {
             if (request.data case final FormData form) {
               uploadIds.add(
                 form.fields
@@ -543,6 +556,7 @@ void main() {
                     .value,
               );
               if (!online) {
+                expect((await syncService.queueSummary()).pending, 0);
                 handler.reject(
                   DioException.connectionError(
                     requestOptions: request,
@@ -578,16 +592,93 @@ void main() {
       expect(submission.report, isNull);
       expect(submission.photoError, isNull);
       expect((await syncService.queueSummary()).pending, 1);
-      expect(uploadIds, hasLength(2));
+      expect(uploadIds.length, greaterThanOrEqualTo(3));
+      final foregroundAttempts = uploadIds.length;
 
       online = true;
       expect((await syncService.syncOfflineReports()).uploaded, 1);
       expect(creates, 1);
-      expect(uploadIds, hasLength(3));
+      expect(uploadIds, hasLength(foregroundAttempts + 1));
       expect(uploadIds.toSet(), hasLength(1));
       expect(await syncService.getQueuedReports(), isEmpty);
     },
   );
+
+  for (final responseLost in [false, true]) {
+    test(
+      "citizen report creation retries with response lost: $responseLost",
+      () async {
+        final dio = Dio(BaseOptions(baseUrl: "https://example.test/api"));
+        addTearDown(dio.close);
+        var creates = 0;
+        var checks = 0;
+        dio.interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) {
+              if (request.method == "GET") {
+                checks++;
+                handler.resolve(
+                  Response(
+                    requestOptions: request,
+                    data: {
+                      "data": [
+                        if (checks >= 3)
+                          {
+                            ...submissionData,
+                            "id": "report-id",
+                            "createdAt": DateTime.now().toIso8601String(),
+                          },
+                      ],
+                    },
+                  ),
+                );
+                return;
+              }
+              if (request.path == "/reports") {
+                creates++;
+                if (responseLost) {
+                  handler.reject(
+                    DioException.receiveTimeout(
+                      timeout: const Duration(seconds: 30),
+                      requestOptions: request,
+                    ),
+                  );
+                  return;
+                }
+                if (creates <= 3) {
+                  handler.reject(
+                    DioException.connectionError(
+                      requestOptions: request,
+                      reason: "Connection unavailable",
+                    ),
+                  );
+                  return;
+                }
+              }
+              handler.resolve(
+                Response(requestOptions: request, data: {"id": "report-id"}),
+              );
+            },
+          ),
+        );
+
+        final result =
+            await ReportService(
+              dio,
+              submissionRetryDelay: const Duration(milliseconds: 5),
+            ).submitFullReport(
+              data: submissionData,
+              images: [XFile("assets/images/logo-final.png")],
+              offlineService: service,
+            );
+
+        expect(result.report?.id, "report-id");
+        expect(creates, responseLost ? 1 : 4);
+        expect(checks, responseLost ? 3 : 0);
+        expect(await service.getQueuedReports(), isEmpty);
+      },
+    );
+  }
 
   test(
     "a missing citizen photo is rejected before creating a report",

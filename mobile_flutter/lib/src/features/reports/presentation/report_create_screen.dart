@@ -44,6 +44,7 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
   double? _latitude;
   double? _longitude;
   bool _isSubmitting = false;
+  bool _isRetryingSubmission = false;
   bool _isOutsideZone = false;
 
   // ── AI analysis state ───────────────────────────────────────────────────
@@ -369,6 +370,9 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
         },
         images: List.of(_images),
         offlineService: offlineService,
+        onRetrying: () {
+          if (mounted) setState(() => _isRetryingSubmission = true);
+        },
       );
 
       try {
@@ -393,14 +397,17 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
         _showMessage("Report created, but photo upload failed. $error");
       } else {
         _showMessage(
-          "Upload interrupted. Your report is saved on this phone and will retry automatically.",
+          "The upload did not finish in time. Your report is saved on this phone and will retry automatically.",
         );
       }
     } catch (error) {
       _showMessage(error.toString());
     } finally {
       if (mounted) {
-        setState(() => _isSubmitting = false);
+        setState(() {
+          _isSubmitting = false;
+          _isRetryingSubmission = false;
+        });
       }
     }
   }
@@ -1225,7 +1232,11 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
                         )
                       : const Icon(Icons.send_rounded, size: 20),
                   label: Text(
-                    _isSubmitting ? "Submitting Report…" : "Submit Report",
+                    _isRetryingSubmission
+                        ? "Retrying upload…"
+                        : _isSubmitting
+                        ? "Submitting Report…"
+                        : "Submit Report",
                     style: const TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w600,

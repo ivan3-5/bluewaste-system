@@ -3,11 +3,19 @@ import "dart:io";
 import "package:dio/dio.dart";
 
 class ApiException implements Exception {
-  ApiException(this.message, {this.statusCode, this.isTimeoutOrNetworkError = false});
+  ApiException(
+    this.message, {
+    this.statusCode,
+    this.isTimeoutOrNetworkError = false,
+    this.requestNotSent = false,
+    this.retryAfter,
+  });
 
   final String message;
   final int? statusCode;
   final bool isTimeoutOrNetworkError;
+  final bool requestNotSent;
+  final Duration? retryAfter;
 
   @override
   String toString() => message;
@@ -23,8 +31,12 @@ class ApiException implements Exception {
             (error.error is SocketException || error.error is HttpException));
 
     final response = error.response;
+    final requestNotSent =
+        error.type == DioExceptionType.connectionTimeout ||
+        error.type == DioExceptionType.connectionError;
     final status = response?.statusCode;
     final payload = response?.data;
+    final retryAfter = _retryAfter(response?.headers.value("retry-after"));
 
     String fallback = "Request failed. Please try again.";
     if (status != null) {
@@ -48,7 +60,13 @@ class ApiException implements Exception {
             msg = "$msg — $detailStr";
           }
         }
-        return ApiException(msg, statusCode: status, isTimeoutOrNetworkError: isTimeoutOrNetwork);
+        return ApiException(
+          msg,
+          statusCode: status,
+          isTimeoutOrNetworkError: isTimeoutOrNetwork,
+          requestNotSent: requestNotSent,
+          retryAfter: retryAfter,
+        );
       }
     }
 
@@ -57,6 +75,8 @@ class ApiException implements Exception {
         error.message!.trim(),
         statusCode: status,
         isTimeoutOrNetworkError: isTimeoutOrNetwork,
+        requestNotSent: requestNotSent,
+        retryAfter: retryAfter,
       );
     }
 
@@ -64,6 +84,19 @@ class ApiException implements Exception {
       fallback,
       statusCode: status,
       isTimeoutOrNetworkError: isTimeoutOrNetwork,
+      requestNotSent: requestNotSent,
+      retryAfter: retryAfter,
     );
+  }
+
+  static Duration? _retryAfter(String? value) {
+    if (value == null) return null;
+    final seconds = int.tryParse(value);
+    if (seconds != null) return Duration(seconds: seconds);
+    try {
+      return HttpDate.parse(value).difference(DateTime.now());
+    } on FormatException {
+      return null;
+    }
   }
 }
