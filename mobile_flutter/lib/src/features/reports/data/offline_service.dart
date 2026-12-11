@@ -625,7 +625,7 @@ class OfflineService {
             // A photo can reach the server before the connection drops and
             // prevents us from recording the successful response locally.
             final stored = min(
-              _reportPhotoCount(remote),
+              remote.reportPhotoCount,
               current.imagePaths.length,
             );
             if (stored != current.uploadedCount) {
@@ -669,7 +669,7 @@ class OfflineService {
           remote ??= await _reportService.getReportById(
             current.remoteReportId!,
           );
-          final storedImages = _reportPhotoCount(remote);
+          final storedImages = remote.reportPhotoCount;
           if (storedImages < current.imagePaths.length) {
             current = current.copyWith(
               uploadedCount: storedImages,
@@ -728,9 +728,6 @@ class OfflineService {
       offline: networkUnavailable,
     );
   }
-
-  int _reportPhotoCount(ReportRecord report) =>
-      report.images.where((image) => image.type != "CLEANUP").length;
 
   Future<QueueSummary> queueSummary() async {
     final reports = await _currentUserReports();

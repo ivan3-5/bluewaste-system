@@ -1,5 +1,3 @@
-import "dart:async";
-
 import "package:dio/dio.dart";
 import "package:flutter_riverpod/flutter_riverpod.dart";
 import "package:image_picker/image_picker.dart";
@@ -87,10 +85,7 @@ class ReportService {
     return const [];
   }
 
-  Future<ReportRecord> createReportFromData(
-    Map<String, dynamic> data, {
-    CancelToken? cancelToken,
-  }) {
+  Future<ReportRecord> createReportFromData(Map<String, dynamic> data) {
     return createReport(
       title: data["title"] as String,
       description: data["description"] as String,
@@ -109,7 +104,6 @@ class ReportService {
           ?.map((e) => e.toString())
           .toList(),
       aiReason: data["aiReason"] as String?,
-      cancelToken: cancelToken,
     );
   }
 
@@ -167,110 +161,121 @@ class ReportService {
     ReportRecord? created;
     var uploaded = 0;
     final startedAt = DateTime.now();
-    final cancelToken = CancelToken();
     ApiException? unconfirmedCreate;
-    ApiException? lastRetryableError;
-    Timer? retryDeadline;
-    Timer? retryDelay;
+    Stopwatch? retryWindow;
     var retryCount = 0;
-    try {
-      while (true) {
-        try {
-          if (created == null) {
-            // If the server may have accepted the request, keep checking for
-            // the report before sending another create.
-            final pendingError = unconfirmedCreate;
-            if (pendingError != null) {
-              created = await findSubmittedReport(
-                data,
-                startedAt,
-                cancelToken: cancelToken,
-              );
-              if (created == null) throw pendingError;
-            } else {
-              try {
-                created = await createReportFromData(
-                  data,
-                  cancelToken: cancelToken,
-                );
-              } on ApiException catch (error) {
-                if (cancelToken.isCancelled ||
-                    _canRetrySubmission(error) &&
-                        !error.requestNotSent &&
-                        error.statusCode != 429) {
-                  unconfirmedCreate = error;
-                }
-                rethrow;
+    while (true) {
+      try {
+        if (created == null) {
+          // If the server may have accepted the request, keep checking for
+          // the report before sending another create.
+          final pendingError = unconfirmedCreate;
+          if (pendingError != null) {
+            created = await findSubmittedReport(data, startedAt);
+            if (created == null) throw pendingError;
+          } else {
+            try {
+              created = await createReportFromData(data);
+            } on ApiException catch (error) {
+              if (_canRetrySubmission(error) &&
+                  !error.requestNotSent &&
+                  error.statusCode != 429) {
+                unconfirmedCreate = error;
               }
+              rethrow;
             }
           }
-
-          // Resume from the first unconfirmed photo, using the same upload ID.
-          while (uploaded < photos.length) {
-            await _postPhoto(
-              created.id,
-              photos[uploaded].clone(),
-              "REPORT",
-              "${reportPhotoUploadId(uploaded)}-0",
-              cancelToken: cancelToken,
-            );
-            uploaded++;
-          }
-          return (report: created, photoError: null);
-        } on ApiException catch (error) {
-          if (!cancelToken.isCancelled &&
-              (_canRetrySubmission(error) ||
-                  unconfirmedCreate != null && created == null)) {
-            lastRetryableError = error;
-            if (retryDeadline == null) {
-              retryDeadline = Timer(_submissionRetryWindow, () {
-                cancelToken.cancel("Foreground upload retry window expired");
-              });
-              onRetrying?.call();
-            }
-            final backoff =
-                _retryBackoff[retryCount.clamp(0, _retryBackoff.length - 1)];
-            retryCount++;
-            final delay = Completer<void>();
-            final backoffDelay = _submissionRetryDelay * backoff;
-            final retryAfter = error.retryAfter ?? Duration.zero;
-            retryDelay = Timer(
-              retryAfter > backoffDelay ? retryAfter : backoffDelay,
-              delay.complete,
-            );
-            await Future.any([delay.future, cancelToken.whenCancel]);
-            retryDelay.cancel();
-            if (!cancelToken.isCancelled) continue;
-          }
-
-          final willRetry = cancelToken.isCancelled;
-          if (created == null && !willRetry) rethrow;
-          // Preserve the original server ID and the first attempt timestamp.
-          await offlineService.queueReport(
-            data: {...data, "submissionStartedAt": startedAt.toIso8601String()},
-            imagePaths: imagePaths,
-            remoteReportId: created?.id,
-            uploadedCount: uploaded,
-            maybeCreated: created == null && unconfirmedCreate != null,
-            useReportPhotoUploadIds: true,
-            failed: !willRetry,
-            lastError: willRetry ? lastRetryableError?.message : error.message,
-          );
-          return (report: null, photoError: willRetry ? null : error.message);
         }
+
+        // Resume from the first unconfirmed photo, using the same upload ID.
+        while (uploaded < photos.length) {
+          await _postPhoto(
+            created.id,
+            photos[uploaded].clone(),
+            "REPORT",
+            "${reportPhotoUploadId(uploaded)}-0",
+          );
+          uploaded++;
+        }
+        return (report: created, photoError: null);
+      } on ApiException catch (error) {
+        final willRetry =
+            _canRetrySubmission(error) ||
+            (created == null && unconfirmedCreate != null);
+        if (willRetry) {
+          if (retryWindow == null) {
+            retryWindow = Stopwatch()..start();
+            onRetrying?.call();
+          }
+
+          if (created != null && _photoResponseMayBeLost(error)) {
+            final confirmed = await _confirmUploadedPhoto(created.id, uploaded);
+            if (confirmed != null) {
+              created = confirmed;
+              uploaded++;
+              continue;
+            }
+          }
+
+          final backoff =
+              _retryBackoff[retryCount.clamp(0, _retryBackoff.length - 1)];
+          final backoffDelay = _submissionRetryDelay * backoff;
+          final retryAfter = error.retryAfter ?? Duration.zero;
+          final delay = retryAfter > backoffDelay ? retryAfter : backoffDelay;
+          final remaining = _submissionRetryWindow - retryWindow.elapsed;
+          if (remaining > Duration.zero) {
+            await Future<void>.delayed(delay < remaining ? delay : remaining);
+          }
+          // The window governs starting retries. An in-flight request
+          // keeps its own timeout and may finish after the window ends.
+          if (delay < remaining &&
+              retryWindow.elapsed < _submissionRetryWindow) {
+            retryCount++;
+            continue;
+          }
+        }
+
+        if (created == null && !willRetry) rethrow;
+        // Preserve the original server ID and the first attempt timestamp.
+        await offlineService.queueReport(
+          data: {...data, "submissionStartedAt": startedAt.toIso8601String()},
+          imagePaths: imagePaths,
+          remoteReportId: created?.id,
+          uploadedCount: uploaded,
+          maybeCreated: created == null && unconfirmedCreate != null,
+          useReportPhotoUploadIds: true,
+          failed: !willRetry,
+          lastError: error.message,
+        );
+        return (report: null, photoError: willRetry ? null : error.message);
       }
-    } finally {
-      retryDeadline?.cancel();
-      retryDelay?.cancel();
+    }
+  }
+
+  bool _photoResponseMayBeLost(ApiException error) =>
+      (error.isTimeoutOrNetworkError && !error.requestNotSent) ||
+      error.statusCode == 408 ||
+      error.statusCode == 502 ||
+      error.statusCode == 504;
+
+  Future<ReportRecord?> _confirmUploadedPhoto(
+    String reportId,
+    int uploaded,
+  ) async {
+    try {
+      final report = await getReportById(reportId);
+      return report.reportPhotoCount > uploaded ? report : null;
+    } on ApiException {
+      // Keep the upload error if the confirmation request also fails.
+      return null;
     }
   }
 
   Future<ReportRecord?> findSubmittedReport(
     Map<String, dynamic> data,
-    DateTime startedAt, {
-    CancelToken? cancelToken,
-  }) async {
-    final latest = await getMyReports(limit: 20, cancelToken: cancelToken);
+    DateTime startedAt,
+  ) async {
+    final latest = await getMyReports(limit: 20);
     for (final report in latest.data) {
       if (report.createdAt.isAfter(
             startedAt.subtract(const Duration(seconds: 2)),
@@ -310,12 +315,10 @@ class ReportService {
     String? aiModel,
     List<String>? aiCategories,
     String? aiReason,
-    CancelToken? cancelToken,
   }) async {
     try {
       final response = await _dio.post<Map<String, dynamic>>(
         "/reports",
-        cancelToken: cancelToken,
         data: {
           "title": title,
           "description": description,
@@ -372,9 +375,8 @@ class ReportService {
     String reportId,
     MultipartFile photo,
     String type,
-    String? clientUploadId, {
-    CancelToken? cancelToken,
-  }) async {
+    String? clientUploadId,
+  ) async {
     try {
       final formData = FormData.fromMap({
         "images": photo,
@@ -384,7 +386,8 @@ class ReportService {
       await _dio.post<void>(
         "/reports/$reportId/images",
         data: formData,
-        cancelToken: cancelToken,
+        // Allow the deployed upload function's 60-second processing budget.
+        options: Options(receiveTimeout: const Duration(seconds: 65)),
       );
     } on DioException catch (error) {
       throw ApiException.fromDioError(error);
@@ -408,7 +411,6 @@ class ReportService {
     int page = 1,
     int limit = 20,
     String? status,
-    CancelToken? cancelToken,
   }) async {
     final queryParameters = {
       "page": page,
@@ -420,7 +422,6 @@ class ReportService {
       final response = await _dio.get<dynamic>(
         "/reports/my-reports",
         queryParameters: queryParameters,
-        cancelToken: cancelToken,
       );
 
       return _parsePaginatedReports(response.data);
@@ -430,7 +431,6 @@ class ReportService {
           final legacy = await _dio.get<dynamic>(
             "/waste-reports/my-reports",
             queryParameters: queryParameters,
-            cancelToken: cancelToken,
           );
           return _parsePaginatedReports(legacy.data);
         } on DioException catch (legacyError) {

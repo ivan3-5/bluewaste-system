@@ -11,6 +11,7 @@ import "package:bluewaste_mobile_flutter/src/features/reports/data/reporting_zon
 import "package:bluewaste_mobile_flutter/src/features/reports/domain/report_map_date_range.dart";
 import "package:bluewaste_mobile_flutter/src/features/reports/domain/report_models.dart";
 import "package:dio/dio.dart";
+import "package:dio/io.dart";
 import "package:flutter/services.dart";
 import "package:flutter/widgets.dart";
 import "package:flutter_riverpod/flutter_riverpod.dart";
@@ -19,6 +20,8 @@ import "package:hive/hive.dart";
 import "package:image_picker/image_picker.dart";
 import "package:latlong2/latlong.dart";
 import "package:shared_preferences/shared_preferences.dart";
+
+class _LoopbackHttpOverrides extends HttpOverrides {}
 
 class _Session extends SessionStorage {
   @override
@@ -57,10 +60,7 @@ class _Reports extends ReportService {
   });
 
   @override
-  Future<ReportRecord> createReportFromData(
-    Map<String, dynamic> data, {
-    CancelToken? cancelToken,
-  }) async {
+  Future<ReportRecord> createReportFromData(Map<String, dynamic> data) async {
     creates++;
     final create = onCreate;
     return create == null ? report : await create();
@@ -71,7 +71,6 @@ class _Reports extends ReportService {
     int page = 1,
     int limit = 20,
     String? status,
-    CancelToken? cancelToken,
   }) async => const PaginatedData(
     data: [],
     pagination: PaginationMeta(page: 1, limit: 20, total: 0, totalPages: 0),
@@ -529,6 +528,113 @@ void main() {
       }
     });
   }
+
+  test(
+    "a citizen photo already uploading can finish after the retry window",
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      var uploads = 0;
+      var receivedBytes = 0;
+      server.listen((request) async {
+        final size = await request.fold<int>(
+          0,
+          (total, bytes) => total + bytes.length,
+        );
+        final response = request.response;
+        response.headers.contentType = ContentType.json;
+        if (request.uri.path.endsWith("/images")) {
+          uploads++;
+          receivedBytes += size;
+          if (uploads == 1) {
+            response.statusCode = 503;
+            response.write('{"message":"Temporary upload failure"}');
+            await response.close();
+            return;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+        }
+        response.write('{"id":"report-id","images":[]}');
+        await response.close();
+      });
+      final dio = Dio(
+        BaseOptions(
+          baseUrl: "http://127.0.0.1:${server.port}/api",
+          receiveTimeout: const Duration(milliseconds: 100),
+        ),
+      );
+      dio.httpClientAdapter = IOHttpClientAdapter(
+        createHttpClient: () => _LoopbackHttpOverrides().createHttpClient(null),
+      );
+      addTearDown(dio.close);
+      final reportService = ReportService(
+        dio,
+        submissionRetryWindow: const Duration(milliseconds: 150),
+        submissionRetryDelay: const Duration(milliseconds: 5),
+      );
+
+      final submission = await reportService.submitFullReport(
+        data: submissionData,
+        images: [XFile("assets/images/logo-final.png")],
+        offlineService: service,
+      );
+
+      expect(submission.report?.id, "report-id");
+      expect(uploads, 2);
+      expect(receivedBytes, greaterThan(0));
+      expect(await service.getQueuedReports(), isEmpty);
+    },
+  );
+
+  test(
+    "a saved photo with a lost response is confirmed before queueing",
+    () async {
+      final dio = Dio(BaseOptions(baseUrl: "https://example.test/api"));
+      addTearDown(dio.close);
+      final requests = <String>[];
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            requests.add("${request.method} ${request.uri.path}");
+            if (request.uri.path.endsWith("/images")) {
+              handler.reject(
+                DioException.receiveTimeout(
+                  timeout: request.receiveTimeout!,
+                  requestOptions: request,
+                ),
+              );
+              return;
+            }
+            handler.resolve(
+              Response(
+                requestOptions: request,
+                data: {
+                  "id": "report-id",
+                  "images": [
+                    if (request.method == "GET") {"type": "REPORT"},
+                  ],
+                },
+              ),
+            );
+          },
+        ),
+      );
+
+      final submission = await ReportService(dio).submitFullReport(
+        data: submissionData,
+        images: [XFile("assets/images/logo-final.png")],
+        offlineService: service,
+      );
+
+      expect(submission.report?.reportPhotoCount, 1);
+      expect(requests, [
+        "POST /api/reports",
+        "POST /api/reports/report-id/images",
+        "GET /api/v1/reports/report-id",
+      ]);
+      expect(await service.getQueuedReports(), isEmpty);
+    },
+  );
 
   test(
     "an interrupted citizen upload resumes with the same photo ID",

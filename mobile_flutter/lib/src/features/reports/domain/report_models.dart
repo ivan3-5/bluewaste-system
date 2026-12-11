@@ -102,6 +102,9 @@ class ReportRecord {
   final DateTime updatedAt;
   final List<ReportImage> images;
 
+  int get reportPhotoCount =>
+      images.where((image) => image.type != "CLEANUP").length;
+
   /// Severity level (HIGH / MODERATE / LOW), with SPAM for no waste.
   final String? severity;
 
