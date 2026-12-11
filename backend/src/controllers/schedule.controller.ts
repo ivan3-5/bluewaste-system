@@ -1,8 +1,45 @@
 import { Response } from "express";
+import { Prisma } from "@prisma/client";
 import { ScheduleService } from "../services/schedule.service";
 import { ActivityLogService, formatActorName } from "../services/activity-log.service";
 import { AuthRequest } from "../middleware/auth";
-import { handleControllerError, QueryFilters } from "../utils/http";
+import { handleControllerError, QueryFilters, sendError } from "../utils/http";
+import { logger } from "../utils/logger";
+
+function handleScheduleSaveError(res: Response, error: unknown, action: "create" | "update") {
+  const code = error instanceof Prisma.PrismaClientKnownRequestError
+    ? error.code
+    : error instanceof Prisma.PrismaClientInitializationError
+      ? error.errorCode
+      : undefined;
+  const sqlState = error instanceof Prisma.PrismaClientKnownRequestError && code === "P2010"
+    ? error.meta?.code
+    : undefined;
+
+  if (code === "P2021" || code === "P2022" || sqlState === "42P01" || sqlState === "42703") {
+    logger.error({ err: error, code, sqlState, action }, "Scheduling database schema is out of date");
+    return sendError(res, 503, "The scheduling database schema does not match this app version. Contact support.", "SCHEDULE_SCHEMA_MISMATCH");
+  }
+  if (code === "P2028" || code === "P2034" || sqlState === "40001" || sqlState === "40P01" || sqlState === "55P03") {
+    logger.warn({ err: error, code, sqlState, action }, "Scheduling transaction timed out or conflicted");
+    return sendError(res, 503, "The database could not finish saving the schedule. Check Schedules, then try again.", "SCHEDULE_TRANSACTION_BUSY");
+  }
+  if (code && ["P1001", "P1002", "P1008", "P1017", "P2024", "P2037"].includes(code)) {
+    logger.warn({ err: error, code, action }, "Scheduling database connection unavailable");
+    return sendError(res, 503, "The scheduling database is temporarily unavailable. Check Schedules before trying again.", "SCHEDULE_DATABASE_UNAVAILABLE");
+  }
+  if (code === "P2002" || code === "P2003" || code === "P2025") {
+    logger.warn({ err: error, code, action }, "Scheduling records changed before the save completed");
+    return sendError(res, 409, "The schedule or a selected report or worker changed. Refresh and review the selection.", "SCHEDULE_SELECTION_CHANGED");
+  }
+
+  return handleControllerError(
+    res,
+    error,
+    action === "create" ? "Failed to create schedule" : "Failed to update schedule",
+    action === "create" ? "SCHEDULE_CREATE_FAILED" : "SCHEDULE_UPDATE_FAILED",
+  );
+}
 
 export class ScheduleController {
   static async create(req: AuthRequest, res: Response) {
@@ -25,12 +62,7 @@ export class ScheduleController {
       });
       res.status(201).json(schedule);
     } catch (error) {
-      handleControllerError(
-        res,
-        error,
-        "Failed to create schedule",
-        "SCHEDULE_CREATE_FAILED",
-      );
+      handleScheduleSaveError(res, error, "create");
     }
   }
 
@@ -63,12 +95,7 @@ export class ScheduleController {
       });
       res.json(schedule);
     } catch (error) {
-      handleControllerError(
-        res,
-        error,
-        "Failed to update schedule",
-        "SCHEDULE_UPDATE_FAILED",
-      );
+      handleScheduleSaveError(res, error, "update");
     }
   }
 

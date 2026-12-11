@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { prismaMock } from "../../src/__mocks__/prisma";
 import { ScheduleService, isSameCalendarDay } from "../../src/services/schedule.service";
-import { CleanupScheduleStatus, ReportStatus, WasteCategory, Severity } from "@prisma/client";
+import { CleanupScheduleStatus, Prisma, ReportStatus, WasteCategory, Severity } from "@prisma/client";
 import fs from "node:fs";
 import { validate } from "../../src/middleware/validate";
 import { createScheduleSchema } from "../../src/validators/schedule.validator";
@@ -146,7 +146,10 @@ describe("Schedule Consolidation Service", () => {
   });
 
   describe("1. Multiple Citizens & Reports Scheduling", () => {
-    it("saves and links reports in one transaction even if a worker notification fails", async () => {
+    it.each([
+      { code: "P2034", clientVersion: "test" },
+      { code: "P2010", clientVersion: "test", meta: { code: "40P01" } },
+    ])("retries a rolled-back scheduling conflict ($code) even if a worker notification fails", async (options) => {
       prismaMock.user.findMany.mockResolvedValue([worker1] as never);
       prismaMock.cleanupSchedule.findMany.mockResolvedValue([]); // No existing schedule on this date
       prismaMock.report.findMany.mockResolvedValue([report1, report2] as never);
@@ -172,6 +175,9 @@ describe("Schedule Consolidation Service", () => {
       prismaMock.report.updateMany.mockResolvedValue({ count: 2 });
       prismaMock.statusHistory.createMany.mockResolvedValue({ count: 2 });
       vi.mocked(NotificationService.create).mockRejectedValueOnce(new Error("Notification unavailable"));
+      prismaMock.$transaction.mockRejectedValueOnce(
+        new Prisma.PrismaClientKnownRequestError("Deadlock", options),
+      );
 
       const result = await ScheduleService.create(
         {
@@ -188,8 +194,13 @@ describe("Schedule Consolidation Service", () => {
         "admin-1",
       );
 
-      expect(prismaMock.cleanupSchedule.create).toHaveBeenCalled();
-      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+      expect(prismaMock.cleanupSchedule.create).toHaveBeenCalledTimes(1);
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(2);
+      expect(prismaMock.$transaction).toHaveBeenLastCalledWith(
+        expect.any(Function),
+        { maxWait: 5000, timeout: 15000 },
+      );
+      expect(NotificationService.create).toHaveBeenCalledTimes(1);
       expect(prismaMock.report.updateMany).toHaveBeenCalledWith({
         where: { id: { in: [report1.id, report2.id] } },
         data: { status: "CLEANUP_SCHEDULED", cleanupScheduleId: createdSchedule.id, assignedToId: worker1.id },
@@ -199,6 +210,54 @@ describe("Schedule Consolidation Service", () => {
       expect(result.reports[0].reporterId).toBe("citizen-1");
       expect(result.reports[1].reporterId).toBe("citizen-2");
     });
+
+    it("does not replay a save when the database did not confirm the transaction outcome", async () => {
+      prismaMock.user.findMany.mockResolvedValue([worker1] as never);
+      const failure = new Prisma.PrismaClientKnownRequestError("Transaction closed", {
+        code: "P2028",
+        clientVersion: "test",
+      });
+      prismaMock.$transaction.mockRejectedValueOnce(failure);
+
+      await expect(ScheduleService.create({
+        title: "Panabo Coastal Cleanup",
+        description: "Scheduled coastal cleanup operation",
+        barangay: "Barangay Cagangohan",
+        latitude: report1.latitude,
+        longitude: report1.longitude,
+        scheduledAt: new Date(Date.now() + 86_400_000).toISOString(),
+        workerIds: [worker1.id],
+        reportIds: [report1.id],
+      }, "admin-1")).rejects.toBe(failure);
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+      expect(NotificationService.create).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    ["P2028", undefined, 503, "SCHEDULE_TRANSACTION_BUSY"],
+    ["P2010", "40P01", 503, "SCHEDULE_TRANSACTION_BUSY"],
+    ["P2024", undefined, 503, "SCHEDULE_DATABASE_UNAVAILABLE"],
+    ["P2022", undefined, 503, "SCHEDULE_SCHEMA_MISMATCH"],
+    ["P2003", undefined, 409, "SCHEDULE_SELECTION_CHANGED"],
+  ])("returns a scheduling error for database failure %s (%s)", async (code, sqlState, statusCode, responseCode) => {
+    const json = vi.fn();
+    const status = vi.fn().mockReturnValue({ json });
+    const create = vi.spyOn(ScheduleService, "create").mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError("Internal database error", {
+        code,
+        clientVersion: "test",
+        ...(sqlState ? { meta: { code: sqlState } } : {}),
+      }),
+    );
+    try {
+      await ScheduleController.create({ body: {}, user: { id: "admin-1" } } as never, { status } as never);
+      expect(status).toHaveBeenCalledWith(statusCode);
+      expect(json).toHaveBeenCalledWith(expect.objectContaining({ code: responseCode }));
+      expect(json.mock.calls[0][0].message).not.toContain("Internal database error");
+    } finally {
+      create.mockRestore();
+    }
   });
 
   describe("2. Same-Day Scheduling Consolidation", () => {

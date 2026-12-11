@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import axios from "axios";
 import { canScheduleReport } from "@/lib/schedule-reports";
 import {
   Dialog,
@@ -975,13 +976,17 @@ export function ScheduleForm({
 
       await onSubmit(payload);
       onClose();
-    } catch (error: any) {
+    } catch (error) {
       console.error("Form submission error", error);
-      if (Array.isArray(error.response?.data?.details) && error.response.data.details.length) {
-        const messages = error.response.data.details
-          .map((d: any) => `${d.field}: ${d.message}`)
+      const response = axios.isAxiosError<{ details?: { field: string; message: string }[] }>(error)
+        ? error.response : undefined;
+      if (Array.isArray(response?.data?.details) && response.data.details.length) {
+        const messages = response.data.details
+          .map((detail) => `${detail.field}: ${detail.message}`)
           .join(" • ");
         setErrorMessage(`Validation error: ${messages}`);
+      } else if (axios.isAxiosError(error) && (!response || response.status === 502 || response.status === 504)) {
+        setErrorMessage("The server did not confirm the save. Check Schedules before trying again.");
       } else {
         setErrorMessage(getApiErrorMessage(error, "Could not save the schedule. Please try again."));
       }

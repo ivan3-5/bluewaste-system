@@ -61,6 +61,24 @@ const scheduleDateFormatter = new Intl.DateTimeFormat("sv-SE", {
   day: "2-digit",
 });
 
+const scheduleTransactionOptions = { maxWait: 5_000, timeout: 15_000 };
+
+async function writeSchedule<T>(write: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  try {
+    return await prisma.$transaction(write, scheduleTransactionOptions);
+  } catch (error) {
+    const rolledBackForConflict = error instanceof Prisma.PrismaClientKnownRequestError && (
+      error.code === "P2034" ||
+      (error.code === "P2010" && (error.meta?.code === "40001" || error.meta?.code === "40P01"))
+    );
+    if (!rolledBackForConflict) {
+      throw error;
+    }
+    // Prisma rolled the transaction back after a write conflict or deadlock.
+    return prisma.$transaction(write, scheduleTransactionOptions);
+  }
+}
+
 export function isSameCalendarDay(d1: Date, d2: Date): boolean {
   return scheduleDateFormatter.format(d1) === scheduleDateFormatter.format(d2);
 }
@@ -104,7 +122,7 @@ export class ScheduleService {
     const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
     const reportIds = [...new Set(data.reportIds ?? [])];
 
-    const { schedule, newWorkerIds, crewToNotify, consolidated } = await prisma.$transaction(async (tx) => {
+    const { schedule, newWorkerIds, crewToNotify, consolidated } = await writeSchedule(async (tx) => {
       // Serialize same-day consolidation and protect linked reports from concurrent assignments.
       await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext(${`cleanup-schedule:${scheduleDay}`}), 0)`;
       await tx.$queryRaw`
@@ -267,7 +285,7 @@ export class ScheduleService {
     },
     adminId: string,
   ) {
-    const { schedule, newWorkerIds, crewToNotify } = await prisma.$transaction(async (tx) => {
+    const { schedule, newWorkerIds, crewToNotify } = await writeSchedule(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "CleanupSchedule" WHERE id = ${id} FOR UPDATE`;
       const existing = await tx.cleanupSchedule.findUnique({
         where: { id },
