@@ -120,7 +120,7 @@ class _PendingReportsBannerState extends ConsumerState<PendingReportsBanner> {
               : "${summary.pending} reports waiting to upload");
     final subtitle = hasFailed
         ? (summary.lastError ?? "Retry, or discard it from this phone.")
-        : "Saved on this phone. Uploads automatically when online.";
+        : "Saved on this phone. Uploads retry automatically.";
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(

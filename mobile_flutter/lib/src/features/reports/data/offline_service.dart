@@ -28,6 +28,7 @@ class OfflineReportPayload {
     this.uploadedCount = 0,
     this.attempts = 0,
     this.maybeCreated = false,
+    this.useReportPhotoUploadIds = false,
     this.failed = false,
     this.lastError,
   });
@@ -53,6 +54,9 @@ class OfflineReportPayload {
   /// A create request was sent but its response never arrived, so the report
   /// may already exist on the server.
   final bool maybeCreated;
+
+  /// Use the same per-photo IDs as the foreground submission.
+  final bool useReportPhotoUploadIds;
 
   /// Gave up retrying; kept so the user can retry or discard it.
   final bool failed;
@@ -83,6 +87,7 @@ class OfflineReportPayload {
       uploadedCount: uploadedCount ?? this.uploadedCount,
       attempts: attempts ?? this.attempts,
       maybeCreated: maybeCreated ?? this.maybeCreated,
+      useReportPhotoUploadIds: useReportPhotoUploadIds,
       failed: failed ?? this.failed,
       lastError: clearError ? null : (lastError ?? this.lastError),
     );
@@ -98,6 +103,7 @@ class OfflineReportPayload {
     "uploadedCount": uploadedCount,
     "attempts": attempts,
     "maybeCreated": maybeCreated,
+    "useReportPhotoUploadIds": useReportPhotoUploadIds,
     "failed": failed,
     "lastError": lastError,
   };
@@ -113,6 +119,8 @@ class OfflineReportPayload {
       uploadedCount: json["uploadedCount"] as int? ?? 0,
       attempts: json["attempts"] as int? ?? 0,
       maybeCreated: json["maybeCreated"] as bool? ?? false,
+      useReportPhotoUploadIds:
+          json["useReportPhotoUploadIds"] as bool? ?? false,
       failed: json["failed"] as bool? ?? false,
       lastError: json["lastError"] as String?,
     );
@@ -183,6 +191,8 @@ class OfflineService {
     String? remoteReportId,
     int uploadedCount = 0,
     bool maybeCreated = false,
+    bool useReportPhotoUploadIds = false,
+    bool failed = false,
     String? lastError,
     String photoType = "REPORT",
   }) async {
@@ -201,6 +211,8 @@ class OfflineService {
           remoteReportId: remoteReportId,
           uploadedCount: uploadedCount,
           maybeCreated: maybeCreated,
+          useReportPhotoUploadIds: useReportPhotoUploadIds,
+          failed: failed,
           lastError: lastError,
         ),
       );
@@ -621,6 +633,11 @@ class OfflineService {
           while (current.uploadedCount < current.imagePaths.length) {
             final path = current.imagePaths[current.uploadedCount];
             if (!await File(path).exists()) {
+              if (current.useReportPhotoUploadIds) {
+                throw ApiException(
+                  "A saved report photo is no longer available on this phone.",
+                );
+              }
               // Image is gone (cache cleared); don't block the report on it.
               final remaining = [...current.imagePaths]
                 ..removeAt(current.uploadedCount);
@@ -631,6 +648,9 @@ class OfflineService {
             await _reportService.uploadQueuedImages(
               reportId: current.remoteReportId!,
               imagePaths: [path],
+              clientUploadId: current.useReportPhotoUploadIds
+                  ? reportPhotoUploadId(current.uploadedCount)
+                  : null,
             );
             remote = null;
             current = current.copyWith(

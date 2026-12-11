@@ -346,7 +346,7 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
               categoryLabel == "With Waste")
           ? "Waste report"
           : "Waste report - $categoryLabel";
-      final report = await reportService.submitFullReport(
+      final submission = await reportService.submitFullReport(
         data: {
           "title": title,
           "description": rawDescription,
@@ -387,12 +387,14 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
         _submittedResult = result;
       });
 
-      if (report == null) {
-        _showMessage(
-          "Report saved on this phone. It will finish uploading automatically once you're online.",
-        );
-      } else {
+      if (submission.report != null) {
         _startSuccessCountdown();
+      } else if (submission.photoError case final error?) {
+        _showMessage("Report created, but photo upload failed. $error");
+      } else {
+        _showMessage(
+          "Upload interrupted. Your report is saved on this phone and will retry automatically.",
+        );
       }
     } catch (error) {
       _showMessage(error.toString());
@@ -529,7 +531,7 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
                 ),
                 const SizedBox(height: AppSpacing.sm),
                 Text(
-                  "Thank you for helping protect our coastal areas. Your waste report has been received and queued for review.",
+                  "Your report and photos were uploaded. You can track its review in My Reports.",
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: AppColors.mutedForeground,
                   ),

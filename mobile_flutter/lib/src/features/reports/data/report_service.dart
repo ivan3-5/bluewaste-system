@@ -9,6 +9,8 @@ import "../domain/report_map_date_range.dart";
 import "offline_service.dart";
 import "photo_upload.dart";
 
+String reportPhotoUploadId(int index) => "citizen-photo-$index";
+
 class ReportService {
   ReportService(this._dio);
 
@@ -135,45 +137,60 @@ class ReportService {
     }
   }
 
-  /// Returns null when the report was queued for upload instead of sent.
-  Future<ReportRecord?> submitFullReport({
+  /// If both fields are null, the upload will retry in the background.
+  Future<({ReportRecord? report, String? photoError})> submitFullReport({
     required Map<String, dynamic> data,
     required List<XFile> images,
     required OfflineService offlineService,
   }) async {
-    final imagePaths = images.map((e) => e.path).toList();
+    final imagePaths = images.map((image) => image.path).toList();
+    // Catch unusable photos before creating a report on the server.
+    final photos = <MultipartFile>[
+      for (final path in imagePaths) await prepareUploadPhoto(path),
+    ];
 
     ReportRecord? created;
     var uploaded = 0;
     try {
       created = await createReportFromData(data);
       // One image per request so a failure part-way keeps what already landed.
-      for (final image in images) {
-        await uploadReportImages(reportId: created.id, images: [image]);
+      for (final photo in photos) {
+        final uploadId = "${reportPhotoUploadId(uploaded)}-0";
+        try {
+          await _postPhoto(created.id, photo, "REPORT", uploadId);
+        } on ApiException catch (error) {
+          if (!_canRetrySubmission(error) || error.statusCode == 429) rethrow;
+          // The server can recognize the same photo if it already stored it.
+          await _postPhoto(created.id, photo.clone(), "REPORT", uploadId);
+        }
         uploaded++;
       }
-      return created;
+      return (report: created, photoError: null);
     } on ApiException catch (e) {
-      final reportExists = created != null;
-      if (e.isTimeoutOrNetworkError ||
-          (e.statusCode ?? 0) >= 500 ||
-          e.statusCode == 408 ||
-          e.statusCode == 429 ||
-          reportExists) {
-        // Keep the server-side id and progress so the retry only finishes
-        // what is missing instead of creating a duplicate report.
-        await offlineService.queueReport(
-          data: data,
-          imagePaths: imagePaths,
-          remoteReportId: created?.id,
-          uploadedCount: uploaded,
-          maybeCreated: created == null,
-          lastError: e.message,
-        );
-        return null;
-      }
-      rethrow;
+      final canRetry = _canRetrySubmission(e);
+      if (created == null && !canRetry) rethrow;
+
+      // Keep partial submissions tied to the original report.
+      await offlineService.queueReport(
+        data: data,
+        imagePaths: imagePaths,
+        remoteReportId: created?.id,
+        uploadedCount: uploaded,
+        maybeCreated: created == null && e.statusCode != 429,
+        useReportPhotoUploadIds: true,
+        failed: !canRetry,
+        lastError: e.message,
+      );
+      return (report: null, photoError: canRetry ? null : e.message);
     }
+  }
+
+  bool _canRetrySubmission(ApiException error) {
+    final status = error.statusCode ?? 0;
+    return error.isTimeoutOrNetworkError ||
+        status >= 500 ||
+        status == 408 ||
+        status == 429;
   }
 
   Future<ReportRecord> createReport({
@@ -238,20 +255,29 @@ class ReportService {
     String type = "REPORT",
     String? clientUploadId,
   }) async {
-    if (images.isEmpty) {
-      return;
+    for (var index = 0; index < images.length; index++) {
+      await _postPhoto(
+        reportId,
+        await prepareUploadPhoto(images[index].path),
+        type,
+        clientUploadId == null ? null : "$clientUploadId-$index",
+      );
     }
+  }
 
+  Future<void> _postPhoto(
+    String reportId,
+    MultipartFile photo,
+    String type,
+    String? clientUploadId,
+  ) async {
     try {
-      for (var index = 0; index < images.length; index++) {
-        final formData = FormData.fromMap({
-          "images": await prepareUploadPhoto(images[index].path),
-          "type": type,
-          if (clientUploadId != null)
-            "clientUploadId": "$clientUploadId-$index",
-        });
-        await _dio.post<void>("/reports/$reportId/images", data: formData);
-      }
+      final formData = FormData.fromMap({
+        "images": photo,
+        "type": type,
+        if (clientUploadId != null) "clientUploadId": clientUploadId,
+      });
+      await _dio.post<void>("/reports/$reportId/images", data: formData);
     } on DioException catch (error) {
       throw ApiException.fromDioError(error);
     }

@@ -1,3 +1,5 @@
+import "dart:io";
+
 import "package:dio/dio.dart";
 
 class ApiException implements Exception {
@@ -17,7 +19,8 @@ class ApiException implements Exception {
         error.type == DioExceptionType.receiveTimeout ||
         error.type == DioExceptionType.sendTimeout ||
         error.type == DioExceptionType.connectionError ||
-        error.type == DioExceptionType.unknown;
+        (error.type == DioExceptionType.unknown &&
+            (error.error is SocketException || error.error is HttpException));
 
     final response = error.response;
     final status = response?.statusCode;

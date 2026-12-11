@@ -135,6 +135,12 @@ void main() {
   );
   const pathProvider = MethodChannel("plugins.flutter.io/path_provider");
   const reportData = {"latitude": 7.3, "longitude": 125.7};
+  const submissionData = {
+    ...reportData,
+    "title": "Waste report",
+    "description": "",
+    "category": "with_waste",
+  };
 
   late Directory directory;
   late _Reports reports;
@@ -436,22 +442,166 @@ void main() {
       ).copy("${directory.path}${Platform.pathSeparator}image.tmp");
       final photo = XFile(disguisedPhoto.path);
       final result = await ReportService(dio).submitFullReport(
-        data: {
-          ...reportData,
-          "title": "Waste report",
-          "description": "",
-          "category": "with_waste",
-        },
+        data: submissionData,
         images: [photo, photo],
         offlineService: service,
       );
 
-      expect(result?.id, "report-id");
+      expect(result.report?.id, "report-id");
       expect(requests, [
         "/reports",
         "/reports/report-id/images",
         "/reports/report-id/images",
       ]);
+    },
+  );
+
+  for (final status in [503, 413]) {
+    test("citizen photo upload handles HTTP $status while online", () async {
+      final dio = Dio(BaseOptions(baseUrl: "https://example.test/api"));
+      addTearDown(dio.close);
+      var creates = 0;
+      final uploadIds = <String>[];
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            if (request.data case final FormData form) {
+              form.finalize();
+              uploadIds.add(
+                form.fields
+                    .singleWhere((field) => field.key == "clientUploadId")
+                    .value,
+              );
+              if (uploadIds.length == 1) {
+                handler.reject(
+                  DioException.badResponse(
+                    statusCode: status,
+                    requestOptions: request,
+                    response: Response(
+                      requestOptions: request,
+                      statusCode: status,
+                      data: {"message": "Photo upload rejected"},
+                    ),
+                  ),
+                );
+                return;
+              }
+            } else {
+              creates++;
+            }
+            handler.resolve(
+              Response(requestOptions: request, data: {"id": "report-id"}),
+            );
+          },
+        ),
+      );
+
+      final submission = await ReportService(dio).submitFullReport(
+        data: submissionData,
+        images: [XFile("assets/images/logo-final.png")],
+        offlineService: service,
+      );
+      expect(creates, 1);
+      final summary = await service.queueSummary();
+      expect(summary.pending, 0);
+      if (status == 503) {
+        expect(submission.report?.id, "report-id");
+        expect(uploadIds, hasLength(2));
+        expect(uploadIds.toSet(), hasLength(1));
+        expect(summary.failed, 0);
+      } else {
+        expect(submission.photoError, "Photo upload rejected");
+        expect(uploadIds, hasLength(1));
+        expect(summary.failed, 1);
+        expect(
+          (await service.getQueuedReports()).single.remoteReportId,
+          "report-id",
+        );
+      }
+    });
+  }
+
+  test(
+    "an interrupted citizen upload resumes with the same photo ID",
+    () async {
+      final dio = Dio(BaseOptions(baseUrl: "https://example.test/api"));
+      addTearDown(dio.close);
+      final reportService = ReportService(dio);
+      final syncService = OfflineService(reportService, _Session());
+      addTearDown(syncService.dispose);
+      var online = false;
+      var creates = 0;
+      var stored = false;
+      final uploadIds = <String>[];
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            if (request.data case final FormData form) {
+              uploadIds.add(
+                form.fields
+                    .singleWhere((field) => field.key == "clientUploadId")
+                    .value,
+              );
+              if (!online) {
+                handler.reject(
+                  DioException.connectionError(
+                    requestOptions: request,
+                    reason: "Connection lost",
+                  ),
+                );
+                return;
+              }
+              stored = true;
+            } else if (request.method == "POST") {
+              creates++;
+            }
+            handler.resolve(
+              Response(
+                requestOptions: request,
+                data: {
+                  "id": "report-id",
+                  "images": [
+                    if (stored) {"type": "REPORT"},
+                  ],
+                },
+              ),
+            );
+          },
+        ),
+      );
+
+      final submission = await reportService.submitFullReport(
+        data: submissionData,
+        images: [XFile("assets/images/logo-final.png")],
+        offlineService: syncService,
+      );
+      expect(submission.report, isNull);
+      expect(submission.photoError, isNull);
+      expect((await syncService.queueSummary()).pending, 1);
+      expect(uploadIds, hasLength(2));
+
+      online = true;
+      expect((await syncService.syncOfflineReports()).uploaded, 1);
+      expect(creates, 1);
+      expect(uploadIds, hasLength(3));
+      expect(uploadIds.toSet(), hasLength(1));
+      expect(await syncService.getQueuedReports(), isEmpty);
+    },
+  );
+
+  test(
+    "a missing citizen photo is rejected before creating a report",
+    () async {
+      await expectLater(
+        reports.submitFullReport(
+          data: submissionData,
+          images: [XFile("${directory.path}/missing.jpg")],
+          offlineService: service,
+        ),
+        throwsA(isA<ApiException>()),
+      );
+      expect(reports.creates, 0);
+      expect(await service.getQueuedReports(), isEmpty);
     },
   );
 
