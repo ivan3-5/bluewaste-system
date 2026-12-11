@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState, useEffect, useRef } from "react";
+import React, { useMemo, useState, useEffect, useId, useRef } from "react";
 import {
   FileDown,
   Loader2,
@@ -20,6 +20,7 @@ import {
   formatLongDate,
   generateCleanupReportPdf,
   generateConsolidatedCleanupReportPdf,
+  SINGLE_CLEANUP_REPORT_PHOTOS_PER_GROUP,
   type CleanupReportData,
   type Signatory,
 } from "@/lib/cleanup-report-pdf";
@@ -30,6 +31,7 @@ import {
   WASTE_CATEGORY_LABELS,
 } from "@/types";
 import { cn } from "@/lib/utils";
+import { formatScheduleDateTime } from "@/lib/schedule-date";
 import {
   Dialog,
   DialogContent,
@@ -76,15 +78,17 @@ function SignatoryFields({
   error?: string;
   onChange: (next: Signatory[]) => void;
 }) {
+  const errorId = useId();
+
   return (
-    <div className="space-y-1.5">
-      <div className="flex items-center justify-between">
-        <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">{title}</p>
-        {error && <span className="text-[11px] text-rose-500 font-medium">{error}</span>}
-      </div>
+    <fieldset className="space-y-1.5" aria-describedby={error ? errorId : undefined}>
+      <legend className="text-xs font-semibold text-slate-700 dark:text-slate-300">{title}</legend>
+      {error && <p id={errorId} className="text-xs font-medium text-rose-600 dark:text-rose-400">{error}</p>}
       {value.map((s, i) => (
-        <div key={i} className="grid grid-cols-2 gap-2">
+        <div key={i} className="grid gap-2 sm:grid-cols-2">
           <Input
+            aria-label={`${title}, name ${i + 1}`}
+            aria-invalid={Boolean(error)}
             className="h-8 text-xs"
             placeholder="Name"
             value={s.name}
@@ -93,6 +97,8 @@ function SignatoryFields({
             }
           />
           <Input
+            aria-label={`${title}, position ${i + 1}`}
+            aria-invalid={Boolean(error)}
             className="h-8 text-xs"
             placeholder="Position"
             value={s.position}
@@ -102,7 +108,7 @@ function SignatoryFields({
           />
         </div>
       ))}
-    </div>
+    </fieldset>
   );
 }
 
@@ -117,17 +123,23 @@ function Field({
   error?: string;
   required?: boolean;
   className?: string;
-  children: React.ReactNode;
+  children: React.ReactElement<React.InputHTMLAttributes<HTMLInputElement | HTMLTextAreaElement>>;
 }) {
+  const id = useId();
+  const errorId = `${id}-error`;
+
   return (
     <div className={cn("space-y-1", className)}>
-      <div className="flex items-center justify-between">
-        <Label className="text-xs">
-          {label} {required && <span className="text-rose-500">*</span>}
-        </Label>
-        {error && <span className="text-[11px] text-rose-500 font-medium">{error}</span>}
-      </div>
-      {children}
+      <Label htmlFor={id} className="text-xs">
+        {label} {required && <span className="text-rose-500" aria-hidden="true">*</span>}
+      </Label>
+      {React.cloneElement(children, {
+        id,
+        "aria-required": required,
+        "aria-invalid": Boolean(error),
+        "aria-describedby": error ? errorId : undefined,
+      })}
+      {error && <p id={errorId} className="text-xs font-medium text-rose-600 dark:text-rose-400">{error}</p>}
     </div>
   );
 }
@@ -201,6 +213,24 @@ export function GenerateCleanupReportModal({
   const [generalError, setGeneralError] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [exportSuccess, setExportSuccess] = useState<string | null>(null);
+  const formBody = useRef<HTMLDivElement>(null);
+
+  const singleReportDetails = !isCombined && report ? {
+    cudNumber: report.cleanupReportNumber ?? "",
+    dateConducted: report.cleanupReportCompletedAt
+      ? formatScheduleDateTime(report.cleanupReportCompletedAt).slice(0, 10)
+      : "",
+    activityType: report.cleanupScheduleTitle?.trim() || "Clean-up Drive",
+    location: report.locationName,
+    focalName:
+      report.cleanedByName?.trim() ||
+      report.assignedToName?.trim() ||
+      report.assignedWorkerNames?.trim() ||
+      "",
+  } : null;
+  const missingCleanupRecord = Boolean(
+    singleReportDetails && (!singleReportDetails.cudNumber || !singleReportDetails.dateConducted),
+  );
 
   // Populate from single report (only once per modal opening session)
   const reportId = report?.id;
@@ -213,12 +243,12 @@ export function GenerateCleanupReportModal({
 
     setForm({
       cudNumber: "",
-      reportDate: toDateInput(new Date()),
+      reportDate: formatScheduleDateTime(new Date()).slice(0, 10),
       forName: "ENGR. FELIX JONASES P. SENAJON, EnP., MEP-Envi.",
       forPosition: "CGDH, CENRO",
-      dateConducted: toDateInput(report.cleanupScheduledAt ?? report.updatedAt),
-      activityType: "Coastal Clean-up",
-      location: report.locationName || "",
+      dateConducted: "",
+      activityType: "",
+      location: "",
       male: "",
       female: "",
       wasteType: report.aiCategories?.length
@@ -227,7 +257,7 @@ export function GenerateCleanupReportModal({
       wasteKg: "",
       areaCovered: "",
       organization: "City ENRO Panabo",
-      focalName: report.cleanedByName || report.assignedToName || "",
+      focalName: "",
       focalPosition: report.cleanedByName ? "Field Responder" : "",
       remarks: "",
     });
@@ -350,8 +380,10 @@ export function GenerateCleanupReportModal({
       }
     };
 
-  const maleNum = Math.max(0, parseInt(form.male, 10) || 0);
-  const femaleNum = Math.max(0, parseInt(form.female, 10) || 0);
+  const maleNum = Number(form.male);
+  const femaleNum = Number(form.female);
+  const validMaleCount = Number.isSafeInteger(maleNum) && maleNum >= 0;
+  const validFemaleCount = Number.isSafeInteger(femaleNum) && femaleNum >= 0;
 
   const reportedPhotoUrls = useMemo(() => {
     if (isCombined && consolidatedReport) {
@@ -377,10 +409,10 @@ export function GenerateCleanupReportModal({
   const validateForm = () => {
     const errors: Record<string, string> = {};
 
-    if (!form.cudNumber.trim()) {
+    if (isCombined && !form.cudNumber.trim()) {
       errors.cudNumber = "CUD No. is required.";
     }
-    if (!form.reportDate.trim()) {
+    if (isCombined && !form.reportDate.trim()) {
       errors.reportDate = "Report date is required.";
     }
     if (!form.forName.trim()) {
@@ -389,27 +421,27 @@ export function GenerateCleanupReportModal({
     if (!form.forPosition.trim()) {
       errors.forPosition = "Recipient position is required.";
     }
-    if (!form.dateConducted.trim()) {
+    if (isCombined && !form.dateConducted.trim()) {
       errors.dateConducted = "Date conducted is required.";
     }
-    if (!form.activityType.trim()) {
+    if (isCombined && !form.activityType.trim()) {
       errors.activityType = "Type of activity is required.";
     }
-    if (!form.location.trim()) {
+    if (isCombined && !form.location.trim()) {
       errors.location = "Location of the activity is required.";
     }
-    if (form.male.trim() === "" || isNaN(Number(form.male)) || Number(form.male) < 0) {
-      errors.male = "Valid male count (0 or greater) is required.";
+    if (form.male.trim() === "" || !validMaleCount) {
+      errors.male = "Enter a whole number of 0 or more.";
     }
-    if (form.female.trim() === "" || isNaN(Number(form.female)) || Number(form.female) < 0) {
-      errors.female = "Valid female count (0 or greater) is required.";
+    if (form.female.trim() === "" || !validFemaleCount) {
+      errors.female = "Enter a whole number of 0 or more.";
     }
     if (!form.wasteType.trim()) {
       errors.wasteType = "Type of waste is required.";
     }
     if (
       form.wasteKg.trim() === "" ||
-      isNaN(Number(form.wasteKg)) ||
+      !Number.isFinite(Number(form.wasteKg)) ||
       Number(form.wasteKg) <= 0
     ) {
       errors.wasteKg = "Total waste collected (kg) must be greater than 0.";
@@ -454,16 +486,36 @@ export function GenerateCleanupReportModal({
     );
   };
 
-  // Step 5: Export Combined Report / Single Report
   const handleExportPdf = async () => {
-    if (!isSubmitted) return;
-    setIsExporting(true);
+    if (isExporting || (isCombined && (!isSubmitted || !consolidatedReport))) return;
+    if (!isCombined && (!singleReportDetails || missingCleanupRecord)) return;
+
     setGeneralError(null);
     setExportSuccess(null);
 
+    if (singleReportDetails) {
+      const errors = validateForm();
+      setValidationErrors(errors);
+      if (Object.keys(errors).length > 0) {
+        setGeneralError("Check the highlighted fields before downloading.");
+        requestAnimationFrame(() => {
+          formBody.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+        });
+        return;
+      }
+    }
+
+    setIsExporting(true);
     try {
+      const reportDate = singleReportDetails
+        ? formatScheduleDateTime(new Date()).slice(0, 10)
+        : form.reportDate;
+      if (singleReportDetails) setForm((prev) => ({ ...prev, reportDate }));
+
       const reportData: CleanupReportData = {
         ...form,
+        ...singleReportDetails,
+        reportDate,
         male: maleNum,
         female: femaleNum,
         preparedBy,
@@ -479,13 +531,13 @@ export function GenerateCleanupReportModal({
           reportData,
           `combined-cleanup-report-${consolidatedReport.scheduleId.slice(0, 8)}.pdf`,
         );
-      } else if (report) {
+      } else if (singleReportDetails) {
         await generateCleanupReportPdf(
           reportData,
-          `cleanup-report-${report.id.slice(0, 8)}.pdf`,
+          `cleanup-report-${singleReportDetails.cudNumber}.pdf`,
         );
       }
-      setExportSuccess("Report PDF successfully generated and downloaded.");
+      setExportSuccess("PDF generated. Check your browser downloads.");
     } catch (err) {
       setGeneralError(
         err instanceof Error ? err.message : "Failed to generate the PDF report.",
@@ -518,14 +570,14 @@ export function GenerateCleanupReportModal({
               <DialogDescription className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 {isCombined
                   ? "Review or complete the clean-up drive details for this Combined Report, validate & submit, then export as PDF."
-                  : "Review or fill in the details below, then export as PDF. Details not stored in BlueWaste are entered here."}
+                  : "Review the auto-filled details, complete the required fields, and download the PDF."}
               </DialogDescription>
             </div>
           </div>
         </DialogHeader>
 
         {/* Scrollable Form Body */}
-        <div className="flex-1 overflow-y-auto px-6 sm:px-8 py-5 space-y-4">
+        <div ref={formBody} className="min-h-0 flex-1 overflow-y-auto px-6 py-5 sm:px-8 space-y-4">
 
         {isScheduleLoading && (
           <div className="flex flex-col items-center justify-center py-12 text-slate-500 dark:text-slate-400">
@@ -600,7 +652,7 @@ export function GenerateCleanupReportModal({
             )}
 
             {/* Validation & Feedback Banners */}
-            {generalError && (
+            {isCombined && generalError && (
               <div className="rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 p-2.5 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
                 <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />
                 <span>{generalError}</span>
@@ -614,36 +666,66 @@ export function GenerateCleanupReportModal({
               </div>
             )}
 
-            {exportSuccess && (
+            {isCombined && exportSuccess && (
               <div className="rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 p-2.5 text-xs text-blue-800 dark:text-blue-200 flex items-center gap-2">
                 <Check className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
                 <span>{exportSuccess}</span>
               </div>
             )}
 
+            {singleReportDetails && (
+              <section aria-label="Auto-filled details" className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/60">
+                <h3 className="text-sm font-semibold">Auto-filled details</h3>
+                <dl className="grid gap-x-5 gap-y-3 sm:grid-cols-2">
+                  {[
+                    ["CUD number", singleReportDetails.cudNumber || "Pending review"],
+                    ["Report date", formatLongDate(form.reportDate)],
+                    ["Date conducted", formatLongDate(singleReportDetails.dateConducted) || "Missing cleanup date"],
+                    ["Type of activity", singleReportDetails.activityType],
+                    ["Location of the activity", singleReportDetails.location],
+                    ["Focal person / organizer", singleReportDetails.focalName || "Not recorded"],
+                  ].map(([label, value]) => (
+                    <div key={label} className="min-w-0">
+                      <dt className="text-xs text-slate-600 dark:text-slate-400">{label}</dt>
+                      <dd className="break-words text-sm font-medium">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                {missingCleanupRecord && (
+                  <p role="alert" className="text-sm text-amber-800 dark:text-amber-300">
+                    Review the cleanup completion record before a CUD number can be issued and the PDF downloaded.
+                  </p>
+                )}
+              </section>
+            )}
+
             {/* Form Fields */}
             <div className="grid gap-3 sm:grid-cols-2">
-              <Field
-                label="CUD No. (after “CUD-year-”)"
-                required
-                error={validationErrors.cudNumber}
-              >
-                <Input
-                  placeholder="e.g. 001"
-                  value={form.cudNumber}
-                  onChange={setField("cudNumber")}
-                  className={cn(validationErrors.cudNumber && "border-rose-400 focus:ring-rose-400")}
-                />
-              </Field>
+              {isCombined && (
+                <>
+                  <Field
+                    label="CUD No. (after “CUD-year-”)"
+                    required
+                    error={validationErrors.cudNumber}
+                  >
+                    <Input
+                      placeholder="e.g. 001"
+                      value={form.cudNumber}
+                      onChange={setField("cudNumber")}
+                      className={cn(validationErrors.cudNumber && "border-rose-400 focus:ring-rose-400")}
+                    />
+                  </Field>
 
-              <Field label="Report date" required error={validationErrors.reportDate}>
-                <Input
-                  type="date"
-                  value={form.reportDate}
-                  onChange={setField("reportDate")}
-                  className={cn(validationErrors.reportDate && "border-rose-400 focus:ring-rose-400")}
-                />
-              </Field>
+                  <Field label="Report date" required error={validationErrors.reportDate}>
+                    <Input
+                      type="date"
+                      value={form.reportDate}
+                      onChange={setField("reportDate")}
+                      className={cn(validationErrors.reportDate && "border-rose-400 focus:ring-rose-400")}
+                    />
+                  </Field>
+                </>
+              )}
 
               <Field label="For (name)" required error={validationErrors.forName}>
                 <Input
@@ -661,35 +743,39 @@ export function GenerateCleanupReportModal({
                 />
               </Field>
 
-              <Field label="Date conducted" required error={validationErrors.dateConducted}>
-                <Input
-                  type="date"
-                  value={form.dateConducted}
-                  onChange={setField("dateConducted")}
-                  className={cn(validationErrors.dateConducted && "border-rose-400 focus:ring-rose-400")}
-                />
-              </Field>
+              {isCombined && (
+                <>
+                  <Field label="Date conducted" required error={validationErrors.dateConducted}>
+                    <Input
+                      type="date"
+                      value={form.dateConducted}
+                      onChange={setField("dateConducted")}
+                      className={cn(validationErrors.dateConducted && "border-rose-400 focus:ring-rose-400")}
+                    />
+                  </Field>
 
-              <Field label="Type of activity" required error={validationErrors.activityType}>
-                <Input
-                  value={form.activityType}
-                  onChange={setField("activityType")}
-                  className={cn(validationErrors.activityType && "border-rose-400 focus:ring-rose-400")}
-                />
-              </Field>
+                  <Field label="Type of activity" required error={validationErrors.activityType}>
+                    <Input
+                      value={form.activityType}
+                      onChange={setField("activityType")}
+                      className={cn(validationErrors.activityType && "border-rose-400 focus:ring-rose-400")}
+                    />
+                  </Field>
 
-              <Field
-                label="Location of the activity"
-                required
-                className="sm:col-span-2"
-                error={validationErrors.location}
-              >
-                <Input
-                  value={form.location}
-                  onChange={setField("location")}
-                  className={cn(validationErrors.location && "border-rose-400 focus:ring-rose-400")}
-                />
-              </Field>
+                  <Field
+                    label="Location of the activity"
+                    required
+                    className="sm:col-span-2"
+                    error={validationErrors.location}
+                  >
+                    <Input
+                      value={form.location}
+                      onChange={setField("location")}
+                      className={cn(validationErrors.location && "border-rose-400 focus:ring-rose-400")}
+                    />
+                  </Field>
+                </>
+              )}
 
               <Field label="Male participants" required error={validationErrors.male}>
                 <Input
@@ -714,7 +800,7 @@ export function GenerateCleanupReportModal({
               </Field>
 
               <p className="text-xs text-slate-500 sm:col-span-2">
-                Total participants: <span className="font-semibold">{maleNum + femaleNum}</span>
+                Total participants: <span className="font-semibold">{(validMaleCount ? maleNum : 0) + (validFemaleCount ? femaleNum : 0)}</span>
               </p>
 
               <Field label="Type of waste" required error={validationErrors.wasteType}>
@@ -759,9 +845,11 @@ export function GenerateCleanupReportModal({
                 <Input value={form.organization} onChange={setField("organization")} />
               </Field>
 
-              <Field label="Focal person / organizer">
-                <Input value={form.focalName} onChange={setField("focalName")} />
-              </Field>
+              {isCombined && (
+                <Field label="Focal person / organizer">
+                  <Input value={form.focalName} onChange={setField("focalName")} />
+                </Field>
+              )}
 
               <Field label="Focal person position" className="sm:col-span-2">
                 <Input value={form.focalPosition} onChange={setField("focalPosition")} />
@@ -804,8 +892,9 @@ export function GenerateCleanupReportModal({
                 </>
               ) : (
                 <>
-                  Photo documentation: {Math.min(cleanupPhotoUrls.length, 4)} of {cleanupPhotoUrls.length} cleanup photo(s) will be included (max 4)
-                  {form.dateConducted ? ` · Conducted ${formatLongDate(form.dateConducted)}` : ""}.
+                  PDF photos (up to {SINGLE_CLEANUP_REPORT_PHOTOS_PER_GROUP} per group):{" "}
+                  {Math.min(reportedPhotoUrls.length, SINGLE_CLEANUP_REPORT_PHOTOS_PER_GROUP)} of {reportedPhotoUrls.length} reported,{" "}
+                  {Math.min(cleanupPhotoUrls.length, SINGLE_CLEANUP_REPORT_PHOTOS_PER_GROUP)} of {cleanupPhotoUrls.length} cleanup.
                 </>
               )}
             </p>
@@ -814,7 +903,18 @@ export function GenerateCleanupReportModal({
         </div>
 
         {/* Modal Action Footer */}
-        <DialogFooter className="shrink-0 px-6 sm:px-8 py-4 border-t border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 gap-2 sm:gap-2 flex flex-row justify-end items-center">
+        <DialogFooter className="shrink-0 px-6 sm:px-8 py-4 border-t border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 gap-2 sm:gap-2 flex flex-row flex-wrap justify-end items-center">
+          {!isCombined && (generalError || exportSuccess) && (
+            <p
+              role={generalError ? "alert" : "status"}
+              className={cn(
+                "basis-full text-sm sm:mr-auto sm:basis-auto",
+                generalError ? "text-rose-700 dark:text-rose-300" : "text-emerald-700 dark:text-emerald-300",
+              )}
+            >
+              {generalError || exportSuccess}
+            </p>
+          )}
           <button
             type="button"
             disabled={isExporting}
@@ -824,55 +924,47 @@ export function GenerateCleanupReportModal({
             Cancel
           </button>
 
-          <button
-            type="button"
-            disabled={isScheduleLoading || isExporting}
-            onClick={handleValidateAndSubmit}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs sm:text-sm font-semibold transition-all",
-              isSubmitted
-                ? "border border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-                : "bg-indigo-600 text-white hover:bg-indigo-700 shadow-2xs",
-            )}
-          >
-            {isSubmitted ? (
-              <>
-                <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                Submitted & Validated
-              </>
-            ) : (
-              <>
-                <Check className="h-4 w-4" />
-                Validate & Submit
-              </>
-            )}
-          </button>
+          {isCombined && (
+            <button
+              type="button"
+              disabled={isScheduleLoading || isExporting}
+              onClick={handleValidateAndSubmit}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs sm:text-sm font-semibold transition-all",
+                isSubmitted
+                  ? "border border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  : "bg-indigo-600 text-white hover:bg-indigo-700 shadow-2xs",
+              )}
+            >
+              {isSubmitted ? (
+                <>
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  Submitted & Validated
+                </>
+              ) : (
+                <>
+                  <Check className="h-4 w-4" />
+                  Validate & Submit
+                </>
+              )}
+            </button>
+          )}
 
           <button
             type="button"
-            disabled={!isSubmitted || isExporting || isScheduleLoading}
+            disabled={isExporting || (isCombined ? !isSubmitted || isScheduleLoading : !singleReportDetails || missingCleanupRecord)}
             onClick={handleExportPdf}
-            title={
-              !isSubmitted
-                ? "Please complete and validate all required fields before exporting"
-                : "Export PDF"
-            }
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs sm:text-sm font-semibold text-white transition-all shadow-2xs",
-              isSubmitted && !isExporting
-                ? "bg-primary hover:bg-primary/90 cursor-pointer"
-                : "bg-slate-300 dark:bg-slate-800 text-slate-500 dark:text-slate-500 cursor-not-allowed opacity-60",
-            )}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
           >
             {isExporting ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                Exporting PDF…
+                Generating PDF…
               </>
             ) : (
               <>
                 <FileDown className="h-4 w-4" />
-                Export PDF
+                {isCombined ? "Export PDF" : "Download PDF"}
               </>
             )}
           </button>

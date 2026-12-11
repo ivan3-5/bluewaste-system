@@ -203,6 +203,9 @@ model Report {
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
 
+  cleanupReportNumber      String?   @unique
+  cleanupReportCompletedAt DateTime?
+
   // Reporter (nullable for anonymous)
   reporterId String?
   reporter   User?   @relation("ReporterReports", fields: [reporterId], references: [id])
@@ -245,6 +248,11 @@ model Report {
   @@index([aiImageHash])
 }
 
+
+model CleanupReportSequence {
+  year       Int @id
+  lastNumber Int
+}
 
 model RemovedCleanupPhoto {
   id       String @id

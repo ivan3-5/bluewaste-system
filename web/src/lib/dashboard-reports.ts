@@ -43,7 +43,10 @@ type DashboardReportRow = {
   assignedWorkers?: Array<{ id: string; firstName: string; lastName: string; email?: string }> | null;
   cleanedByName?: string | null;
   cleanedAt?: Date | null;
+  cleanupReportNumber?: string | null;
+  cleanupReportCompletedAt?: Date | null;
   cleanupScheduleId?: string | null;
+  cleanupScheduleTitle?: string | null;
   cleanupScheduledAt?: Date | null;
   // Gemini AI fields
   aiCategories?: string[] | null;
@@ -176,10 +179,13 @@ function mapDashboardReport(row: DashboardReportRow): AdminReport {
     assignedWorkers,
     cleanedByName: row.cleanedByName ?? null,
     cleanedAt: row.cleanedAt ?? null,
+    cleanupReportNumber: row.cleanupReportNumber ?? null,
+    cleanupReportCompletedAt: row.cleanupReportCompletedAt ?? null,
     reportedAt: row.reportedAt,
     updatedAt: row.updatedAt,
     analyzedAt: row.analyzedAt ?? null,
     cleanupScheduleId: row.cleanupScheduleId ?? null,
+    cleanupScheduleTitle: row.cleanupScheduleTitle ?? null,
     cleanupScheduledAt: row.cleanupScheduledAt ?? null,
     aiCategories: Array.isArray(row.aiCategories) ? row.aiCategories : null,
     aiReason: row.aiReason ?? null,
@@ -413,7 +419,10 @@ export async function getDashboardReportById(id: string) {
       r.id,
       r."isSpam",
       r."isDeleted",
-      (SELECT cs."scheduledAt" FROM "CleanupSchedule" cs WHERE cs.id = r."cleanupScheduleId") AS "cleanupScheduledAt",
+      r."cleanupReportNumber",
+      r."cleanupReportCompletedAt",
+      schedule."scheduledAt" AS "cleanupScheduledAt",
+      schedule.title AS "cleanupScheduleTitle",
       r.title,
       r.description,
       r.category,
@@ -455,6 +464,7 @@ export async function getDashboardReportById(id: string) {
       cleaned_by."cleanedByName" AS "cleanedByName",
       cleaned_by."cleanedAt" AS "cleanedAt"
     FROM "Report" r
+    LEFT JOIN "CleanupSchedule" schedule ON schedule.id = r."cleanupScheduleId"
     LEFT JOIN "User" rep ON rep.id = r."reporterId"
     LEFT JOIN "User" u ON u.id = r."assignedToId"
     LEFT JOIN LATERAL (

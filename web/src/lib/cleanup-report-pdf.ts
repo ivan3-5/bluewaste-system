@@ -39,6 +39,7 @@ const PAGE_W = 210;
 const MARGIN_X = 20;
 const CONTENT_W = PAGE_W - MARGIN_X * 2;
 const PHOTOS_PER_GROUP = 2;
+export const SINGLE_CLEANUP_REPORT_PHOTOS_PER_GROUP = PHOTOS_PER_GROUP;
 const BODY_BOTTOM = 262;
 const NAVY: [number, number, number] = [31, 56, 100];
 const GRAY: [number, number, number] = [110, 110, 110];
@@ -225,6 +226,7 @@ function drawDetailsTable(doc: jsPDF, data: CleanupReportData, startY: number) {
   const x1 = PAGE_W - MARGIN_X;
   const pad = 2;
   const rowH = 6.4;
+  const lineHeight = 3.45;
   let y = startY;
 
   doc.setDrawColor(0, 0, 0);
@@ -235,12 +237,13 @@ function drawDetailsTable(doc: jsPDF, data: CleanupReportData, startY: number) {
     x: number,
     w: number,
     h: number,
-    text: string,
+    text: string | string[],
     opts: { bold?: boolean; align?: "left" | "center" } = {},
   ) => {
     doc.rect(x, y, w, h);
     doc.setFont("helvetica", opts.bold ? "bold" : "normal");
-    const textY = y + h / 2 + 1.1;
+    const lineCount = Array.isArray(text) ? text.length : 1;
+    const textY = y + h / 2 + 1.1 - (lineCount - 1) * lineHeight / 2;
     if (opts.align === "center") {
       doc.text(text, x + w / 2, textY, { align: "center", maxWidth: w - pad * 2 });
     } else {
@@ -249,11 +252,16 @@ function drawDetailsTable(doc: jsPDF, data: CleanupReportData, startY: number) {
   };
 
   // Row 1: date + activity
-  cell(x0, 55, rowH, "Date conducted:", { bold: true });
-  cell(x0 + 55, 40, rowH, formatLongDate(data.dateConducted));
-  cell(x0 + 95, 37, rowH, "Type of activity:", { bold: true });
-  cell(x0 + 132, x1 - x0 - 132, rowH, data.activityType);
-  y += rowH;
+  const activityWidth = x1 - x0 - 132;
+  doc.setFont("helvetica", "normal");
+  const activityLines = doc.splitTextToSize(data.activityType, activityWidth - pad * 2) as string[];
+  const activityRowHeight = rowH + Math.max(0, activityLines.length - 1) * lineHeight;
+  const activityText = activityLines.length > 1 ? activityLines : data.activityType;
+  cell(x0, 55, activityRowHeight, "Date conducted:", { bold: true });
+  cell(x0 + 55, 40, activityRowHeight, formatLongDate(data.dateConducted));
+  cell(x0 + 95, 37, activityRowHeight, "Type of activity:", { bold: true });
+  cell(x0 + 132, activityWidth, activityRowHeight, activityText);
+  y += activityRowHeight;
 
   // Row 2: location (wraps if long)
   const locLines = doc.splitTextToSize(data.location, x1 - x0 - 55 - pad * 2);

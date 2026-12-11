@@ -28,7 +28,10 @@ export interface AdminReport {
   assignedWorkers?: Array<{ id: string; firstName: string; lastName: string; email?: string }>;
   cleanedByName?: string | null;
   cleanedAt?: string | Date | null;
+  cleanupReportNumber?: string | null;
+  cleanupReportCompletedAt?: string | Date | null;
   cleanupScheduleId?: string | null;
+  cleanupScheduleTitle?: string | null;
   cleanupScheduledAt?: string | Date | null;
   reportedAt: string | Date;
   updatedAt: string | Date;
