@@ -99,7 +99,7 @@ export class ReportCrudService {
     aiReason?: string | null;
     aiProcessingMs?: number | null;
     aiGeminiMs?: number | null;
-  }) {
+  }, actor?: Viewer) {
     const isYolo = data.aiModel === "yolo" || data.aiModel === "yolo-tflite";
     const yoloSeverity = isYolo ? parseYoloSeverity(data.severity) : undefined;
     if (isYolo && !yoloSeverity) throw new Error("Invalid YOLO report severity.");
@@ -194,6 +194,23 @@ export class ReportCrudService {
           },
         });
       }
+
+      await ActivityLogService.createEntry({
+        userId: created.isAnonymous ? null : data.reporterId,
+        userName: created.isAnonymous ? "Anonymous Citizen" : formatActorName(actor ?? created.reporter),
+        userRole: actor?.role ?? (data.reporterId ? "CITIZEN" : "ANONYMOUS"),
+        action: "REPORT_SUBMITTED",
+        category: "REPORT",
+        description: `Submitted waste report "${created.title}"`,
+        entityType: "Report",
+        entityId: created.id,
+        metadata: {
+          category: created.category,
+          severity: created.severity,
+          isSpam: created.isSpam,
+          isAnonymous: created.isAnonymous,
+        },
+      }, tx);
 
       // ── Same-waste incident deduplication ─────────────────────────────────
       // Only run for genuine waste reports (not spam / no_waste)

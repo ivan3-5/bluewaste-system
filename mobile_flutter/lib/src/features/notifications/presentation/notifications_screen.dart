@@ -10,6 +10,14 @@ import "notification_providers.dart";
 
 enum _NotificationFilter { all, unread }
 
+void showNotificationAlert(BuildContext context, AppNotification notification) {
+  final messenger = ScaffoldMessenger.of(context);
+  messenger.removeCurrentSnackBar();
+  messenger.showSnackBar(
+    SnackBar(content: Text("${notification.title}\n${notification.message}")),
+  );
+}
+
 class NotificationsScreen extends ConsumerStatefulWidget {
   const NotificationsScreen({super.key});
 

@@ -1,6 +1,7 @@
 import "dart:async";
 
 import "package:bluewaste_mobile_flutter/src/features/notifications/data/notification_service.dart";
+import "package:bluewaste_mobile_flutter/src/features/notifications/domain/app_notification.dart";
 import "package:bluewaste_mobile_flutter/src/features/notifications/presentation/notification_providers.dart";
 import "package:bluewaste_mobile_flutter/src/features/notifications/presentation/notifications_screen.dart";
 import "package:dio/dio.dart";
@@ -11,10 +12,10 @@ import "package:flutter_test/flutter_test.dart";
 class _Notifications extends NotificationService {
   _Notifications(super.dio);
 
-  final changes = StreamController<String?>.broadcast();
+  final changes = StreamController<List<AppNotification>>.broadcast();
 
   @override
-  Stream<String?> watchNotificationChanges() => changes.stream;
+  Stream<List<AppNotification>> watchNotificationChanges() => changes.stream;
 }
 
 void main() {
@@ -90,7 +91,7 @@ void main() {
     expect(find.text("Badge 0"), findsOneWidget);
 
     isRead = false;
-    service.changes.add(null);
+    service.changes.add([]);
     await tester.pumpAndSettle();
     expect(find.text("Badge 1"), findsOneWidget);
     expect(find.byTooltip("Mark as read"), findsOneWidget);

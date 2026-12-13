@@ -319,6 +319,55 @@ describe("Activity Log Feature", () => {
       });
     });
 
+    it("commits the report submission log before notifying its reporter and active admins", async () => {
+      let committed = false;
+      prismaMock.$transaction.mockImplementation(async (transaction) => {
+        if (typeof transaction !== "function") throw new Error("Expected an interactive transaction");
+        const result = await transaction(prismaMock);
+        committed = true;
+        return result;
+      });
+      prismaMock.reportingZone.findMany.mockResolvedValue([{
+        coordinates: [
+          { lat: 0, lng: 0 }, { lat: 0, lng: 2 },
+          { lat: 2, lng: 2 }, { lat: 2, lng: 0 },
+        ],
+      }] as never);
+      prismaMock.report.create.mockResolvedValue({
+        id: reportId, title: "Anonymous submission", category: "no_waste",
+        isSpam: true, isAnonymous: true, reporterId: citizenId,
+      } as never);
+      prismaMock.activityLog.create.mockImplementation(async () => {
+        expect(committed).toBe(false);
+        return { id: "submission-log" } as never;
+      });
+      prismaMock.user.findMany.mockResolvedValue([{ id: adminId }] as never);
+      prismaMock.notification.create.mockImplementation(async ({ data }) => {
+        expect(committed).toBe(true);
+        return { userId: data.userId } as never;
+      });
+
+      await request(app).post("/api/v1/reports")
+        .set("Authorization", makeToken(citizenId))
+        .send({
+          title: "Anonymous submission", category: "no_waste",
+          latitude: 1, longitude: 1, address: "Local test address", isAnonymous: true,
+        })
+        .expect(201);
+
+      expect(prismaMock.activityLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          userId: null, userName: "Anonymous Citizen", userRole: "CITIZEN",
+          action: "REPORT_SUBMITTED", entityId: reportId,
+        }),
+      });
+      expect(prismaMock.user.findMany).toHaveBeenCalledWith({
+        where: { role: "LGU_ADMIN", isActive: true }, select: { id: true },
+      });
+      expect(prismaMock.notification.create.mock.calls.map(([{ data }]) => [data.userId, data.reportId]))
+        .toEqual([[adminId, reportId], [citizenId, reportId]]);
+    });
+
     it("records REPORT_VERIFIED on success and does not record when report is missing", async () => {
       prismaMock.$transaction.mockImplementation(async (transaction) => {
         if (typeof transaction !== "function") throw new Error("Expected an interactive transaction");

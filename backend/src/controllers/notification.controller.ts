@@ -1,9 +1,44 @@
 import { Response } from "express";
+import { setTimeout as delay } from "node:timers/promises";
 import { NotificationService, registerSSEClient } from "../services/notification.service";
 import { AuthRequest } from "../middleware/auth";
 import { handleControllerError, QueryFilters, sendError } from "../utils/http";
 
 export class NotificationController {
+  static async sync(req: AuthRequest, res: Response) {
+    const { since } = req.query;
+    if (since !== undefined && (
+      typeof since !== "string" || !/^\d{1,19}$/.test(since) ||
+      BigInt(since) > 9223372036854775807n
+    )) {
+      return sendError(res, 400, "Invalid notification revision", "INVALID_NOTIFICATION_REVISION");
+    }
+
+    const cursor = since === undefined ? undefined : BigInt(since as string);
+    const controller = new AbortController();
+    const disconnect = () => controller.abort();
+    res.once("close", disconnect);
+    res.setHeader("Cache-Control", "private, no-store");
+    const deadline = performance.now() + 15_000;
+
+    try {
+      while (!controller.signal.aborted) {
+        const changes = await NotificationService.getChanges(req.user!.id, cursor);
+        if (controller.signal.aborted) return;
+        if (changes) return res.json(changes);
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) return res.status(204).end();
+        await delay(Math.min(2_000, remaining), undefined, { signal: controller.signal });
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        return handleControllerError(res, error, "Failed to sync notifications", "NOTIFICATION_SYNC_FAILED");
+      }
+    } finally {
+      res.off("close", disconnect);
+    }
+  }
+
   static async getUserNotifications(req: AuthRequest, res: Response) {
     try {
       const query = (req.query || {}) as QueryFilters;

@@ -113,6 +113,7 @@ model User {
   statusChanges   StatusHistory[]
   // Notifications for the user
   notifications   Notification[]
+  notificationInbox NotificationInbox?
   // Activity logs
   activityLogs    ActivityLog[]
   // AI-assisted waste detections
@@ -299,6 +300,7 @@ model Notification {
   type      NotificationType
   isRead    Boolean          @default(false)
   createdAt DateTime         @default(now())
+  createdRevision BigInt?
 
   userId String
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -308,7 +310,14 @@ model Notification {
 
   @@index([userId, isRead])
   @@index([userId, createdAt])
+  @@index([userId, createdRevision])
   @@index([createdAt])
+}
+
+model NotificationInbox {
+  userId   String @id
+  revision BigInt @default(0)
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model ActivityLog {

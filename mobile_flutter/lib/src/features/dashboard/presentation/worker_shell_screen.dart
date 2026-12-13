@@ -49,6 +49,15 @@ class _WorkerShellScreenState extends ConsumerState<WorkerShellScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(notificationChangesProvider, (_, next) {
+      final created = next.valueOrNull;
+      if (created == null || created.isEmpty) return;
+      ref.invalidate(workerAssignedReportsProvider);
+      ref.read(workerTasksRefreshProvider.notifier).state++;
+      ref.invalidate(mySchedulesProvider);
+      ref.invalidate(scheduleDetailProvider);
+      showNotificationAlert(context, created.last);
+    });
     final unreadCount = ref.watch(unreadCountProvider).valueOrNull ?? 0;
     final user = ref.watch(authControllerProvider).user;
     final pages = <Widget>[

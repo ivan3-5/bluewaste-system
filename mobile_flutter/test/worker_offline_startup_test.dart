@@ -1,10 +1,10 @@
+import "dart:async";
 import "dart:io";
 
 import "package:bluewaste_mobile_flutter/src/app.dart";
 import "package:bluewaste_mobile_flutter/src/core/providers.dart";
 import "package:bluewaste_mobile_flutter/src/core/storage/session_storage.dart";
 import "package:bluewaste_mobile_flutter/src/core/ui/shared_widgets.dart";
-import "package:bluewaste_mobile_flutter/src/features/notifications/data/notification_service.dart";
 import "package:bluewaste_mobile_flutter/src/features/reports/data/offline_service.dart";
 import "package:dio/dio.dart";
 import "package:flutter/material.dart";
@@ -27,13 +27,6 @@ class _WorkerSession extends SessionStorage {
 
   @override
   Future<bool> readOnboardingSeen() async => true;
-}
-
-class _Notifications extends NotificationService {
-  _Notifications(super.dio);
-
-  @override
-  Stream<String?> watchNotificationChanges() => const Stream.empty();
 }
 
 class _TestWebView extends WebViewPlatform {
@@ -97,7 +90,7 @@ void main() {
     await cacheDirectory.delete(recursive: true);
   });
 
-  testWidgets("saved worker opens offline and gets the badge after reconnect", (
+  testWidgets("worker gets a live alert and badge after reconnect", (
     tester,
   ) async {
     final previousPlatform = WebViewPlatform.instance;
@@ -107,17 +100,41 @@ void main() {
     }
 
     var online = false;
+    var unreadCount = 0;
     var unreadRequests = 0;
+    final waitingForChange = Completer<RequestInterceptorHandler>();
+    final pendingRequest = Completer<RequestOptions>();
     final dio = Dio();
     addTearDown(dio.close);
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (request, handler) {
+          if (request.path == "/notifications/sync" && online) {
+            final since = request.queryParameters["since"];
+            if (since == null) {
+              handler.resolve(
+                Response(
+                  requestOptions: request,
+                  statusCode: 200,
+                  data: {"revision": "10", "created": []},
+                ),
+              );
+              return;
+            }
+            if (since == "10") {
+              waitingForChange.complete(handler);
+              pendingRequest.complete(request);
+            }
+            return;
+          }
           if (request.path == "/notifications/unread-count") {
             unreadRequests++;
             if (online) {
               handler.resolve(
-                Response(requestOptions: request, data: {"count": 3}),
+                Response(
+                  requestOptions: request,
+                  data: {"count": unreadCount},
+                ),
               );
               return;
             }
@@ -137,7 +154,6 @@ void main() {
         overrides: [
           sessionStorageProvider.overrideWithValue(_WorkerSession()),
           dioProvider.overrideWithValue(dio),
-          notificationServiceProvider.overrideWithValue(_Notifications(dio)),
           queueSummaryProvider.overrideWith(
             (ref) => Stream.value(const QueueSummary()),
           ),
@@ -159,12 +175,42 @@ void main() {
     expect(badge, findsNothing);
 
     online = true;
-    await tester.pump(const Duration(seconds: 30));
+    await tester.pump(const Duration(seconds: 2));
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(unreadRequests, 2);
+    expect(waitingForChange.isCompleted, isTrue);
+    expect(badge, findsNothing);
+
+    unreadCount = 3;
+    (await waitingForChange.future).resolve(
+      Response(
+        requestOptions: await pendingRequest.future,
+        statusCode: 200,
+        data: {
+          "revision": "11",
+          "created": [
+            {
+              "id": "assignment-1",
+              "title": "New Cleanup Schedule Assigned",
+              "message": "You have been assigned to a cleanup schedule.",
+              "type": "CLEANUP_SCHEDULE",
+            },
+          ],
+        },
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(unreadRequests, 3);
     expect(tester.takeException(), isNull);
     expect(badge, findsWidgets);
+    expect(find.text("Quick Actions"), findsOneWidget);
+    expect(
+      find.textContaining("New Cleanup Schedule Assigned"),
+      findsOneWidget,
+    );
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

@@ -38,27 +38,7 @@ export class ReportController {
           typeof req.body.yoloConfidence === "number"
             ? req.body.yoloConfidence
             : undefined,
-      });
-      await ActivityLogService.log({
-        userId: report.isAnonymous ? null : req.user?.id ?? null,
-        userName: report.isAnonymous
-          ? "Anonymous Citizen"
-          : req.user
-            ? formatActorName(req.user)
-            : "Anonymous Citizen",
-        userRole: req.user?.role ?? "ANONYMOUS",
-        action: "REPORT_SUBMITTED",
-        category: "REPORT",
-        description: `Submitted waste report "${report.title}"`,
-        entityType: "Report",
-        entityId: report.id,
-        metadata: {
-          category: report.category,
-          severity: report.severity,
-          isSpam: report.isSpam,
-          isAnonymous: report.isAnonymous,
-        },
-      });
+      }, req.user);
       res.status(201).json(report);
     } catch (error) {
       handleControllerError(res, error, "Failed to create report", "REPORT_CREATE_FAILED");

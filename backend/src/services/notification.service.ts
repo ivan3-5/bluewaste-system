@@ -11,6 +11,11 @@ import {
 // Tracks open Server-Sent Event connections per user.
 // ---------------------------------------------------------------------------
 const sseClients = new Map<string, Set<Response>>();
+const notificationReport = {
+  report: { select: { id: true, title: true, status: true, isSpam: true } },
+} as const;
+const notificationOmit = { createdRevision: true } as const;
+const syncBatchSize = 100;
 
 function writeSSE(userId: string, data: string) {
   const connections = sseClients.get(userId);
@@ -52,14 +57,43 @@ type NotificationInput = {
 };
 
 export class NotificationService {
+  static async getChanges(userId: string, since?: bigint) {
+    if (since !== undefined) {
+      const inbox = await prisma.notificationInbox.findUnique({ where: { userId } });
+      if ((inbox?.revision ?? 0n) === since) return null;
+    }
+
+    return prisma.$transaction(async (tx) => {
+      const inbox = await tx.notificationInbox.findUnique({ where: { userId } });
+      const revision = inbox?.revision ?? 0n;
+      // Initial connections receive a watermark. Reconnecting clients replay
+      // all committed creations after their previous watermark in order.
+      if (since === undefined || since > revision) {
+        return { revision: revision.toString(), created: [] };
+      }
+
+      const rows = await tx.notification.findMany({
+        where: { userId, createdRevision: { gt: since } },
+        orderBy: { createdRevision: "asc" },
+        take: syncBatchSize + 1,
+        include: notificationReport,
+      });
+      const batch = rows.slice(0, syncBatchSize);
+      const next = rows.length > syncBatchSize
+        ? batch[batch.length - 1].createdRevision!
+        : revision;
+      return {
+        revision: next.toString(),
+        created: batch.map(({ createdRevision, ...notification }) => notification),
+      };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  }
+
   static async getNotificationsSince(userId: string, since: Date) {
     const data = await prisma.notification.findMany({
       where: { userId, createdAt: { gte: since } },
-      include: {
-        report: {
-          select: { id: true, title: true, status: true, isSpam: true },
-        },
-      },
+      include: notificationReport,
+      omit: notificationOmit,
       orderBy: { createdAt: "asc" },
       take: 100,
     });
@@ -78,11 +112,8 @@ export class NotificationService {
         type: data.type as NotificationType,
         reportId: data.reportId,
       },
-      include: {
-        report: {
-          select: { id: true, title: true, status: true, isSpam: true },
-        },
-      },
+      include: notificationReport,
+      omit: notificationOmit,
     });
   }
 
@@ -108,12 +139,9 @@ export class NotificationService {
     const [notifications, total] = await Promise.all([
       prisma.notification.findMany({
         where: { userId },
-        include: {
-          report: {
-            select: { id: true, title: true, status: true, isSpam: true },
-          },
-        },
-        orderBy: { createdAt: "desc" },
+        include: notificationReport,
+        omit: notificationOmit,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         skip: (pagination.page - 1) * pagination.limit,
         take: pagination.limit,
       }),
