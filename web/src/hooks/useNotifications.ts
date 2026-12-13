@@ -7,9 +7,10 @@ import { PaginatedResponse, Notification } from "@/types";
 export function useNotifications(page: number = 1, limit: number = 10) {
   return useQuery<PaginatedResponse<Notification>>({
     queryKey: ["notifications", page, limit],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const { data } = await api.get(
         `/notifications?page=${page}&limit=${limit}`,
+        { signal },
       );
       return data;
     },
@@ -25,8 +26,8 @@ export function useUnreadCount() {
   return useQuery<{ count: number }>({
     queryKey: ["notifications", "unread-count"],
     enabled: Boolean(user),
-    queryFn: async () => {
-      const { data } = await api.get("/notifications/unread-count");
+    queryFn: async ({ signal }) => {
+      const { data } = await api.get("/notifications/unread-count", { signal });
       return data;
     },
     refetchInterval: 30000, // Poll every 30s while active tab

@@ -13,6 +13,7 @@ import "../../profile/presentation/widgets/profile_avatar.dart";
 import "../../reports/presentation/citizen_home_screen.dart";
 import "../../reports/presentation/report_create_screen.dart";
 import "../../reports/presentation/reports_map_screen.dart";
+import "../data/dashboard_service.dart";
 
 class CitizenShellScreen extends ConsumerStatefulWidget {
   const CitizenShellScreen({super.key});
@@ -26,6 +27,12 @@ class _CitizenShellScreenState extends ConsumerState<CitizenShellScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(notificationChangesProvider, (_, next) {
+      final created = next.valueOrNull;
+      if (created == null || created.isEmpty) return;
+      ref.invalidate(dashboardStatsProvider);
+      showNotificationAlert(context, created.last);
+    });
     final unreadCount = ref.watch(unreadCountProvider).valueOrNull ?? 0;
     final user = ref.watch(authControllerProvider).user;
     final pages = <Widget>[

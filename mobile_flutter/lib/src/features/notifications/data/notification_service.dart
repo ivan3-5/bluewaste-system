@@ -1,5 +1,4 @@
 import "dart:async";
-import "dart:convert";
 
 import "package:dio/dio.dart";
 import "package:flutter_riverpod/flutter_riverpod.dart";
@@ -14,74 +13,54 @@ class NotificationService {
 
   final Dio _dio;
 
-  Stream<String?> watchNotificationChanges() {
-    late final StreamController<String?> controller;
-    var cancelled = false;
-    CancelToken? activeCancelToken;
+  Stream<List<AppNotification>> watchNotificationChanges() {
+    late final StreamController<List<AppNotification>> controller;
+    final cancelToken = CancelToken();
     Timer? retryTimer;
+    Completer<void>? pendingRetry;
 
     Future<void> connectLoop() async {
-      while (!cancelled) {
-        final cancelToken = CancelToken();
-        activeCancelToken = cancelToken;
+      String? revision;
+      var retrySeconds = 2;
+      while (!cancelToken.isCancelled) {
         try {
-          final response = await _dio.get<ResponseBody>(
-            "/notifications/stream",
-            options: Options(
-              responseType: ResponseType.stream,
-              receiveTimeout: Duration.zero,
-            ),
+          final response = await _dio.get<Map<String, dynamic>>(
+            "/notifications/sync",
+            queryParameters: {if (revision != null) "since": revision},
             cancelToken: cancelToken,
           );
-          final body = response.data;
-          if (body == null) throw StateError("Notification stream was empty");
-
-          await for (final line
-              in body.stream
-                  .cast<List<int>>()
-                  .transform(utf8.decoder)
-                  .transform(const LineSplitter())) {
-            if (cancelled) return;
-            if (line == ": notifications-changed") {
-              controller.add(null);
-              continue;
-            }
-            if (!line.startsWith("data: ")) continue;
-            try {
-              final data = jsonDecode(line.substring(6));
-              if (data is Map<String, dynamic> && data["id"] is String) {
-                controller.add(data["id"] as String);
-              }
-            } on FormatException {
-              // Ignore malformed events without interrupting the connection.
-            }
+          if (cancelToken.isCancelled) return;
+          if (response.statusCode != 204) {
+            final data = response.data!;
+            final created = (data["created"] as List)
+                .cast<Map<String, dynamic>>()
+                .map(AppNotification.fromJson)
+                .toList(growable: false);
+            revision = data["revision"] as String;
+            controller.add(created);
           }
-        } on DioException catch (error) {
-          if (cancelled || CancelToken.isCancel(error)) return;
+          retrySeconds = 2;
         } catch (_) {
-          if (cancelled || cancelToken.isCancelled) return;
+          if (cancelToken.isCancelled) return;
+          final retry = Completer<void>();
+          pendingRetry = retry;
+          retryTimer = Timer(Duration(seconds: retrySeconds), retry.complete);
+          await retry.future;
+          pendingRetry = null;
+          retrySeconds = (retrySeconds * 2).clamp(2, 30);
         }
-
-        if (cancelled) return;
-        final retryCompleter = Completer<void>();
-        retryTimer = Timer(const Duration(seconds: 2), () {
-          if (!retryCompleter.isCompleted) retryCompleter.complete();
-        });
-        await retryCompleter.future;
       }
     }
 
-    controller = StreamController<String?>(
-      onListen: () {
-        unawaited(connectLoop());
-      },
+    controller = StreamController<List<AppNotification>>(
+      onListen: () => unawaited(connectLoop()),
       onCancel: () {
-        cancelled = true;
+        cancelToken.cancel();
         retryTimer?.cancel();
-        activeCancelToken?.cancel();
+        final retry = pendingRetry;
+        if (retry != null && !retry.isCompleted) retry.complete();
       },
     );
-
     return controller.stream;
   }
 

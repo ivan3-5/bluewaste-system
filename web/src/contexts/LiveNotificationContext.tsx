@@ -5,13 +5,15 @@ import {
   useContext,
   useState,
   useEffect,
-  useRef,
   useCallback,
   ReactNode,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Notification } from "@/types";
+import api from "@/lib/api";
 import { readWebSession } from "@/lib/web-session";
+import { useAuth } from "@/providers/AuthProvider";
+import { syncNotifications, applyNotificationChanges } from "@/lib/notification-sync";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -60,8 +62,10 @@ export function LiveNotificationProvider({
   children: ReactNode;
 }) {
   const [toasts, setToasts] = useState<ToastNotification[]>([]);
-  const seenIdsRef = useRef<Set<string>>(new Set());
-  const initializedRef = useRef(false);
+  const { user } = useAuth();
+  const sessionId = user && !user.mustChangePassword ? readWebSession()?.sessionId : undefined;
+  const role = user?.role;
+  const queryClient = useQueryClient();
 
   const dismiss = useCallback((toastKey: string) => {
     setToasts((prev) => prev.filter((t) => t.toastKey !== toastKey));
@@ -84,168 +88,40 @@ export function LiveNotificationProvider({
     [dismiss],
   );
 
-  /**
-   * Called by the polling hook whenever a fresh batch of notifications
-   * arrives from the server.
-   */
-  const handleIncomingNotifications = useCallback(
-    (notifications: Notification[]) => {
-      if (!initializedRef.current) {
-        // First load — seed seenIds so we don't flood on mount
-        notifications.forEach((n) => seenIdsRef.current.add(n.id));
-        initializedRef.current = true;
-        return;
-      }
+  useEffect(() => {
+    setToasts([]);
+    if (!sessionId || !role) return;
 
-      const newOnes = notifications.filter(
-        (n) => !seenIdsRef.current.has(n.id),
-      );
-
-      newOnes.forEach((n) => {
-        seenIdsRef.current.add(n.id);
-        pushToast({
-          ...n,
-          variant: variantForType(n.type, n.title),
+    const controller = new AbortController();
+    void syncNotifications({
+      signal: controller.signal,
+      isCurrent: () => readWebSession()?.sessionId === sessionId,
+      request: async (since, signal) => {
+        const response = await api.get("/notifications/sync", {
+          params: { since },
+          signal,
+          timeout: 25_000,
         });
-      });
-    },
-    [pushToast],
-  );
+        return response.status === 204 ? null : response.data;
+      },
+      onChanges: (created) => {
+        applyNotificationChanges(queryClient, role, created);
+        created.slice(-5).forEach((notification) => {
+          pushToast({
+            ...notification,
+            variant: variantForType(notification.type, notification.title),
+          });
+        });
+      },
+    });
+    return () => controller.abort();
+  }, [sessionId, role, queryClient, pushToast]);
 
   return (
     <LiveNotificationContext.Provider value={{ toasts, dismiss, pushToast }}>
       {children}
-      <InternalPoller onNotifications={handleIncomingNotifications} />
     </LiveNotificationContext.Provider>
   );
-}
-
-// ─── Internal polling component ───────────────────────────────────────────────
-
-/**
- * Polls /notifications every 3 seconds and calls onNotifications with the
- * latest page-1 results. Lives inside the provider so it can be tree-shaken
- * away when the provider is not mounted.
- */
-function InternalPoller({
-  onNotifications,
-}: {
-  onNotifications: (n: Notification[]) => void;
-}) {
-  const queryClient = useQueryClient();
-  const onNotificationsRef = useRef(onNotifications);
-  onNotificationsRef.current = onNotifications;
-
-  useEffect(() => {
-    let active = true;
-    let streamController: AbortController | null = null;
-
-    const poll = async () => {
-      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
-        return;
-      }
-      try {
-        // Only poll if a user session is active
-        if (!readWebSession()) return;
-
-        const { default: api } = await import("@/lib/api");
-        const res = await api.get<{ data: Notification[] }>(
-          "/notifications?page=1&limit=20",
-        );
-
-        if (!active) return;
-
-        const items: Notification[] = res.data?.data ?? [];
-        onNotificationsRef.current(items);
-      } catch {
-        // Silently ignore network / auth errors
-      }
-    };
-
-    const connect = async () => {
-      await poll(); // Seed history before live events can arrive.
-      while (active) {
-        const session = readWebSession();
-        if (!session) {
-          await new Promise((resolve) => setTimeout(resolve, 3000));
-          continue;
-        }
-
-        streamController = new AbortController();
-        try {
-          const { default: api } = await import("@/lib/api");
-          const baseURL = api.defaults.baseURL || "/api";
-          const response = await fetch(`${baseURL}/notifications/stream`, {
-            headers: { Authorization: `Bearer ${session.token}` },
-            cache: "no-store",
-            signal: streamController.signal,
-          });
-          if (!response.ok || !response.body) {
-            throw new Error(`Notification stream returned ${response.status}`);
-          }
-
-          const reader = response.body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = "";
-          while (active) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const events = buffer.split(/\r?\n\r?\n/);
-            buffer = events.pop() ?? "";
-            for (const event of events) {
-              if (event === ": notifications-changed") {
-                void queryClient.invalidateQueries({ queryKey: ["notifications"] });
-                continue;
-              }
-              const payload = event
-                .split(/\r?\n/)
-                .find((line) => line.startsWith("data: "))
-                ?.slice(6);
-              if (!payload) continue;
-              try {
-                const notification = JSON.parse(payload) as Notification;
-                if (!notification.id) continue;
-                onNotificationsRef.current([notification]);
-                void queryClient.invalidateQueries({ queryKey: ["notifications"] });
-              } catch {
-                // Ignore malformed events and keep the stream alive.
-              }
-            }
-          }
-        } catch {
-          if (!active) break;
-          // Refresh an expired web token through the existing API interceptor.
-          try {
-            const { default: api } = await import("@/lib/api");
-            await api.get("/notifications/unread-count");
-          } catch {
-            // The session may have ended; retry after the backoff below.
-          }
-        }
-        if (active) await new Promise((resolve) => setTimeout(resolve, 1500));
-      }
-    };
-
-    void connect();
-    const interval = setInterval(poll, 60000); // Recovery check for interrupted streams.
-
-    const handleVisibility = () => {
-      if (document.visibilityState === "visible") {
-        poll();
-      }
-    };
-    document.addEventListener("visibilitychange", handleVisibility);
-
-    return () => {
-      active = false;
-      streamController?.abort();
-      clearInterval(interval);
-      document.removeEventListener("visibilitychange", handleVisibility);
-    };
-  }, [queryClient]);
-
-  return null;
 }
 
 // ─── Hook ────────────────────────────────────────────────────────────────────

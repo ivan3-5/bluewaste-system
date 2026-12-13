@@ -165,4 +165,64 @@ describe("Notification delivery API", () => {
   it("requires authentication before opening the real-time stream", async () => {
     await request(app).get("/api/v1/notifications/stream").expect(401);
   });
+
+  it("provides a scoped baseline and observes committed changes while the request waits", async () => {
+    const secondUser = "00000000-0000-4000-8000-000000000004";
+    const inbox = { userId: citizenId, revision: 10n };
+    prismaMock.notificationInbox.findUnique.mockImplementation(async ({ where }) =>
+      where.userId === citizenId ? { ...inbox } : null,
+    );
+    prismaMock.$transaction.mockImplementation(async (transaction) => {
+      if (typeof transaction !== "function") throw new Error("Expected a snapshot transaction");
+      return transaction(prismaMock);
+    });
+    prismaMock.notification.findMany.mockResolvedValue([
+      { id: "after-connect", userId: citizenId, createdRevision: 11n },
+    ] as never);
+
+    await request(app).get("/api/v1/notifications/sync").expect(401);
+    await request(app).get("/api/v1/notifications/sync?since=-1").set("Authorization", makeToken(citizenId)).expect(400);
+    await request(app).get("/api/v1/notifications/sync").set("Authorization", makeToken(secondUser))
+      .expect(200, { revision: "0", created: [] });
+    await request(app).get("/api/v1/notifications/sync").set("Authorization", makeToken(citizenId))
+      .expect("Cache-Control", "private, no-store")
+      .expect(200, { revision: "10", created: [] });
+
+    // The first check sees no change. Later checks only use persisted state.
+    prismaMock.notificationInbox.findUnique.mockImplementationOnce(async () => {
+      inbox.revision = 11n;
+      return { userId: citizenId, revision: 10n };
+    });
+    await request(app).get("/api/v1/notifications/sync?since=10").set("Authorization", makeToken(citizenId))
+      .expect(200, { revision: "11", created: [{ id: "after-connect", userId: citizenId }] });
+    expect(prismaMock.notification.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { userId: citizenId, createdRevision: { gt: 10n } },
+    }));
+
+    inbox.revision = 12n;
+    prismaMock.notification.findMany.mockResolvedValue([]);
+    await request(app).get("/api/v1/notifications/sync?since=11").set("Authorization", makeToken(citizenId))
+      .expect(200, { revision: "12", created: [] });
+  });
+
+  it("keeps the cursor at the last delivered creation until the backlog is drained", async () => {
+    prismaMock.notificationInbox.findUnique.mockResolvedValue({ userId: citizenId, revision: 120n });
+    prismaMock.$transaction.mockImplementation(async (transaction) => {
+      if (typeof transaction !== "function") throw new Error("Expected a snapshot transaction");
+      return transaction(prismaMock);
+    });
+    const rows = Array.from({ length: 101 }, (_, i) =>
+      ({ id: `notification-${i + 1}`, createdRevision: BigInt(i + 1) }),
+    );
+    prismaMock.notification.findMany.mockResolvedValueOnce(rows as never);
+    const first = await NotificationService.getChanges(citizenId, 0n);
+    expect(first?.revision).toBe("100");
+    expect(first?.created).toHaveLength(100);
+
+    prismaMock.notification.findMany.mockResolvedValueOnce(rows.slice(100) as never);
+    await expect(NotificationService.getChanges(citizenId, 100n)).resolves.toEqual({
+      revision: "120",
+      created: [{ id: "notification-101" }],
+    });
+  });
 });
