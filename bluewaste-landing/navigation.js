@@ -201,3 +201,104 @@ window.addEventListener('scroll', scheduleNavUpdate, { passive: true });
 window.addEventListener('resize', scheduleNavUpdate, { passive: true });
 window.addEventListener('hashchange', updateActiveNav);
 updateActiveNav();
+
+const demoSection = document.querySelector('#demo');
+const demoVideo = document.querySelector('#demo-video');
+const demoSeekBadge = document.querySelector('#demo-seek-badge');
+const demoTimeEl = document.querySelector('#demo-time');
+const demoSkipButtons = Array.from(document.querySelectorAll('.demo-skip-btn[data-seek]'));
+
+if (demoSection && demoVideo) {
+  let seekBadgeTimer = 0;
+  let pendingSeekDelta = 0;
+
+  function formatVideoTime(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+    const total = Math.floor(seconds);
+    const hrs = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    if (hrs > 0) {
+      return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    }
+    return `${mins}:${String(secs).padStart(2, '0')}`;
+  }
+
+  function updateDemoTime() {
+    if (!demoTimeEl) return;
+    demoTimeEl.textContent = `${formatVideoTime(demoVideo.currentTime)} / ${formatVideoTime(demoVideo.duration)}`;
+  }
+
+  function showSeekFeedback(deltaSeconds) {
+    if (!demoSeekBadge) return;
+    const prefix = deltaSeconds > 0 ? `+${deltaSeconds}s` : `${deltaSeconds}s`;
+    demoSeekBadge.textContent = `${prefix} · ${formatVideoTime(demoVideo.currentTime)}`;
+    demoSeekBadge.hidden = false;
+    window.clearTimeout(seekBadgeTimer);
+    seekBadgeTimer = window.setTimeout(() => {
+      demoSeekBadge.hidden = true;
+    }, 750);
+  }
+
+  function seekDemoBy(deltaSeconds) {
+    if (demoVideo.readyState < 1) {
+      pendingSeekDelta += deltaSeconds;
+      demoVideo.load();
+      return;
+    }
+    const duration = demoVideo.duration;
+    const current = Number.isFinite(demoVideo.currentTime) ? demoVideo.currentTime : 0;
+    const target = Number.isFinite(duration)
+      ? Math.min(duration, Math.max(0, current + deltaSeconds))
+      : Math.max(0, current + deltaSeconds);
+    demoVideo.currentTime = target;
+    updateDemoTime();
+    showSeekFeedback(deltaSeconds);
+  }
+
+  demoSkipButtons.forEach(button => {
+    button.addEventListener('click', () => {
+      const delta = Number(button.dataset.seek);
+      if (Number.isFinite(delta) && delta !== 0) {
+        seekDemoBy(delta);
+      }
+    });
+  });
+
+  demoVideo.addEventListener('loadedmetadata', () => {
+    if (pendingSeekDelta !== 0) {
+      const delta = pendingSeekDelta;
+      pendingSeekDelta = 0;
+      seekDemoBy(delta);
+      return;
+    }
+    updateDemoTime();
+  });
+
+  ['durationchange', 'timeupdate', 'seeked'].forEach(evt => {
+    demoVideo.addEventListener(evt, updateDemoTime);
+  });
+  updateDemoTime();
+
+  document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+
+    const target = event.target;
+    if (target instanceof HTMLElement) {
+      const tag = target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return;
+    }
+
+    const activeInsideDemo = demoSection.contains(document.activeElement);
+    const videoPlaying = !demoVideo.paused && !demoVideo.ended;
+    const rect = demoSection.getBoundingClientRect();
+    const demoInView = rect.top < window.innerHeight * 0.78 && rect.bottom > window.innerHeight * 0.22;
+
+    if (!activeInsideDemo && !videoPlaying && !demoInView) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    seekDemoBy(event.key === 'ArrowRight' ? 5 : -5);
+  }, { capture: true });
+}
