@@ -15,6 +15,7 @@ const pdfPath = path.join(source, 'downloads', 'BlueWaste_UserManual.pdf');
 
 await mkdir(downloads, { recursive: true });
 await cp(path.join(source, 'assets'), path.join(output, 'assets'), { recursive: true });
+await cp(path.join(source, 'video-demonstration'), path.join(output, 'video-demonstration'), { recursive: true });
 await copyFile(path.join(source, 'styles.css'), path.join(output, 'styles.css'));
 await copyFile(path.join(source, 'navigation.js'), path.join(output, 'navigation.js'));
 await copyFile(path.join(source, 'apk-download.js'), path.join(output, 'apk-download.js'));
