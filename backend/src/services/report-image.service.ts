@@ -1,4 +1,6 @@
 import prisma from "../config/database";
+import { assignedWorkerFilter } from "./report-assignment";
+import { ActivityLogService, formatActorName } from "./activity-log.service";
 import { createHash } from "node:crypto";
 import { ImageType, Prisma, ReportStatus, Role } from "@prisma/client";
 import { CloudinaryService } from "./cloudinary.service";
@@ -15,7 +17,7 @@ export class ReportImageService {
   static async addImagesToReport(
     reportId: string,
     files: Express.Multer.File[] | undefined,
-    requester: { id?: string; role?: string } | undefined,
+    requester: { id?: string; role?: string; firstName?: string; lastName?: string; email?: string } | undefined,
     typeParam?: string,
     clientUploadId?: unknown,
   ) {
@@ -23,39 +25,19 @@ export class ReportImageService {
       throw new Error("No files uploaded");
     }
 
-    const report = await prisma.report.findUnique({
-      where: { id: reportId },
-      select: {
-        id: true,
-        reporterId: true,
-        assignedToId: true,
-        status: true,
-        isDeleted: true,
-        isSpam: true,
-      },
-    });
-
-    if (!report) {
-      throw new Error("Report not found");
-    }
-
     const requesterId = requester?.id;
-    const requesterRole = requester?.role;
     const type = typeParam === "CLEANUP" ? ImageType.CLEANUP : ImageType.REPORT;
-    const workerCleanup = type === ImageType.CLEANUP && requesterRole === Role.FIELD_WORKER;
-    const isAssignedWorker =
-      workerCleanup &&
-      !!requesterId && (report.assignedToId === requesterId || !!await prisma.reportWorker.findUnique({
-        where: { reportId_workerId: { reportId, workerId: requesterId } },
-        select: { id: true },
-      }));
-
-    const canUpload =
-      requesterRole === "LGU_ADMIN" ||
-      (!!requesterId && (report.reporterId === requesterId || report.assignedToId === requesterId)) ||
-      isAssignedWorker;
-
-    if (workerCleanup ? !isAssignedWorker : !canUpload) {
+    const workerCleanup = type === ImageType.CLEANUP;
+    if (!requesterId || (workerCleanup && requester?.role !== Role.FIELD_WORKER)) {
+      throw new Error("Insufficient permissions.");
+    }
+    const assignment = workerCleanup ? assignedWorkerFilter(requesterId) : {};
+    const report = await prisma.report.findUnique({
+      where: { id: reportId, ...assignment },
+      select: { reporterId: true, status: true, isDeleted: true, isSpam: true },
+    });
+    if (!report) throw new Error("Report not found");
+    if (!workerCleanup && requester?.role !== Role.LGU_ADMIN && report.reporterId !== requesterId) {
       throw new Error("Insufficient permissions.");
     }
 
@@ -91,6 +73,11 @@ export class ReportImageService {
       const { images, isFirstReportPhoto, duplicate } = await prisma.$transaction(async (tx) => {
         // Serialize attachment counts across simultaneous uploads to this report.
         await tx.$queryRaw`SELECT id FROM "Report" WHERE id = ${reportId} FOR UPDATE`;
+        const currentTask = workerCleanup ? await tx.report.findFirst({
+          where: { id: reportId, isDeleted: false, isSpam: false, ...assignment },
+          select: { status: true },
+        }) : null;
+        if (workerCleanup && !currentTask) throw new Error("Insufficient permissions.");
         if (imageId) {
           const saved = await tx.reportImage.findUnique({ where: { id: imageId } });
           if (saved) return { images: [saved], isFirstReportPhoto: false, duplicate: true };
@@ -99,31 +86,29 @@ export class ReportImageService {
             return { images: [], isFirstReportPhoto: false, duplicate: true };
           }
         }
-        if (workerCleanup) {
-          const currentTask = await tx.report.findFirst({
-            where: {
-              id: reportId,
-              isDeleted: false,
-              isSpam: false,
-              OR: [
-                { assignedToId: requesterId },
-                { assignedWorkers: { some: { workerId: requesterId } } },
-              ],
-            },
-            select: { status: true },
-          });
-          if (!currentTask) throw new Error("Insufficient permissions.");
-          if (currentTask.status !== ReportStatus.IN_PROGRESS) {
-            throw new Error(CLEANUP_TASK_NOT_IN_PROGRESS);
-          }
+        if (currentTask && currentTask.status !== ReportStatus.IN_PROGRESS) {
+          throw new Error(CLEANUP_TASK_NOT_IN_PROGRESS);
         }
         const count = await tx.reportImage.count({ where });
         if (count + uploaded.length > MAX_PHOTOS_PER_TYPE) {
           throw new Error(REPORT_PHOTO_LIMIT_MESSAGE);
         }
         const images = await Promise.all(uploaded.map(({ url, publicId }) =>
-          tx.reportImage.create({ data: { ...where, id: imageId, imageUrl: url, publicId } }),
+          tx.reportImage.create({ data: { ...where, id: imageId, imageUrl: url, publicId, uploadedById: workerCleanup ? requesterId : undefined } }),
         ));
+        if (workerCleanup) {
+          await ActivityLogService.createEntry({
+            userId: requesterId,
+            userName: formatActorName(requester),
+            userRole: Role.FIELD_WORKER,
+            action: "CLEANUP_PHOTO_UPLOADED",
+            category: "REPORT",
+            description: "Uploaded cleanup proof",
+            entityType: "Report",
+            entityId: reportId,
+            metadata: { imageIds: images.map((image) => image.id) },
+          }, tx);
+        }
         return { images, isFirstReportPhoto: type === ImageType.REPORT && count === 0, duplicate: false };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
@@ -143,7 +128,7 @@ export class ReportImageService {
   static async removeCleanupPhoto(
     reportId: string,
     imageId: string,
-    requester: { id: string; role: string },
+    requester: { id: string; role: string; firstName?: string; lastName?: string; email?: string },
   ) {
     const removed = await prisma.$transaction(async (tx) => {
       // Share the report lock with uploads and completion.
@@ -153,10 +138,7 @@ export class ReportImageService {
           id: reportId,
           isDeleted: false,
           isSpam: false,
-          OR: [
-            { assignedToId: requester.id },
-            { assignedWorkers: { some: { workerId: requester.id } } },
-          ],
+          ...assignedWorkerFilter(requester.id),
         },
         select: { status: true },
       });
@@ -171,13 +153,27 @@ export class ReportImageService {
 
       const photo = await tx.reportImage.findFirst({
         where: { id: imageId, reportId, type: ImageType.CLEANUP },
-        select: { publicId: true },
+        select: { publicId: true, uploadedById: true },
       });
       if (!photo) throw new Error(CLEANUP_PHOTO_NOT_FOUND);
+      if (!photo.uploadedById || photo.uploadedById !== requester.id) {
+        throw new Error("Insufficient permissions.");
+      }
 
       // An offline upload retry must not recreate a photo the worker removed.
       await tx.removedCleanupPhoto.create({ data: { id: imageId, reportId } });
       await tx.reportImage.delete({ where: { id: imageId } });
+      await ActivityLogService.createEntry({
+        userId: requester.id,
+        userName: formatActorName(requester),
+        userRole: requester.role,
+        action: "CLEANUP_PHOTO_REMOVED",
+        category: "REPORT",
+        description: "Removed own cleanup proof",
+        entityType: "Report",
+        entityId: reportId,
+        metadata: { imageId },
+      }, tx);
       return photo;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 

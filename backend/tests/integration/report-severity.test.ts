@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prismaMock } from "../../src/__mocks__/prisma";
 import { ReportCrudService } from "../../src/services/report-crud.service";
 
@@ -22,6 +22,9 @@ const zone = {
 };
 
 describe("report creation", () => {
+  beforeEach(() => {
+    prismaMock.wasteIncident.create.mockResolvedValue({ id: "incident" } as never);
+  });
   it.each([
     ["HIGH", 0, "with_waste", "DIRTY", false],
     ["SPAM", 2, "no_waste", "CLEAN", true],

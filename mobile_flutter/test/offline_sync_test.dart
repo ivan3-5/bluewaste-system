@@ -389,6 +389,17 @@ void main() {
     expect(await service.getQueuedReports(), isEmpty);
   });
 
+  test("a worker can share proof without completing the team task", () async {
+    final photo = await File("${directory.path}/team.jpg").writeAsString("photo");
+    await service.addCleanupDraftPhotos("report-id", [photo.path], uploadedCount: 0);
+    expect(await service.submitCleanup("report-id", hasUploadedProof: false, markCleaned: false), isNull);
+    expect(reports.cleanupRequests, ["upload"]);
+    expect(await service.getQueuedReports(), isEmpty);
+
+    expect(await service.submitCleanup("report-id", hasUploadedProof: true), isNull);
+    expect(reports.cleanupRequests, ["upload", "CLEANED"]);
+  });
+
   test("retries cleanup completion without repeating accepted uploads", () async {
     final photo = await File("${directory.path}/proof.jpg").writeAsString("photo");
     await service.addCleanupDraftPhotos("report-id", [photo.path, photo.path], uploadedCount: 0);

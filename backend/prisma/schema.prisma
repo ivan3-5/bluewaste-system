@@ -114,6 +114,8 @@ model User {
   // Notifications for the user
   notifications   Notification[]
   notificationInbox NotificationInbox?
+  uploadedImages ReportImage[]
+  cleanupParticipants CleanupParticipant[]
   // Activity logs
   activityLogs    ActivityLog[]
   // AI-assisted waste detections
@@ -188,6 +190,7 @@ model Report {
   isDeleted   Boolean       @default(false)
   isSpam      Boolean       @default(false)
   spamMarkedAt DateTime?
+  spamRestoredAt DateTime?
   spamReason  String?
   analysisStatus AnalysisStatus?
   analysisWasteCount Int?
@@ -217,6 +220,7 @@ model Report {
 
   // Assigned field workers (multiple worker assignment)
   assignedWorkers ReportWorker[]
+  cleanupParticipants CleanupParticipant[]
 
   // Cleanup Schedule
   cleanupScheduleId String?
@@ -263,7 +267,22 @@ model RemovedCleanupPhoto {
   @@index([reportId])
 }
 
+// Crew recorded at completion. Reassigning outstanding locations must not
+// change the roster used for a completed report.
+model CleanupParticipant {
+  reportId String
+  workerId String
+  recordedAt DateTime @default(now())
+  report Report @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  worker User @relation(fields: [workerId], references: [id])
+
+  @@id([reportId, workerId])
+  @@index([workerId])
+}
+
 model ReportImage {
+  uploadedById String?
+  uploadedBy User? @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
   id        String    @id @default(uuid())
   imageUrl  String
   publicId  String    // Cloudinary public ID
@@ -273,6 +292,7 @@ model ReportImage {
   reportId String
   report   Report @relation(fields: [reportId], references: [id], onDelete: Cascade)
 
+  @@index([uploadedById])
   @@index([reportId])
 }
 
@@ -361,6 +381,7 @@ model ReportingZone {
 }
 
 model CleanupSchedule {
+  archivedAt DateTime?
   id          String                @id @default(uuid())
   title       String
   description String
@@ -440,7 +461,7 @@ model WasteIncident {
   address          String?
   /// How many unique citizen reports have been grouped into this incident
   contributorCount Int           @default(1)
-  /// Mirrors the status of the oldest linked report (updated on status changes)
+  /// Highest-priority active status across visible linked reports.
   status           ReportStatus  @default(PENDING)
   severity         Severity?
   /// Whether the incident has been fully resolved (all linked reports cleaned/rejected)

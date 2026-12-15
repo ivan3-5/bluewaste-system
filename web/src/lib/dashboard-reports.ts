@@ -195,6 +195,32 @@ function mapDashboardReport(row: DashboardReportRow): AdminReport {
   };
 }
 
+// Keep report lists and detail views aligned with the API's assignment rule.
+function reportCrewJoin() {
+  return Prisma.sql`
+    LEFT JOIN LATERAL (
+      SELECT
+        json_agg(json_build_object(
+          'id', w.id, 'firstName', w."firstName", 'lastName', w."lastName", 'email', w.email
+        ) ORDER BY a."assignedAt", w.id) AS "assignedWorkers",
+        string_agg(w."firstName" || ' ' || w."lastName", ', ' ORDER BY a."assignedAt", w.id) AS "assignedWorkerNames"
+      FROM (
+        SELECT "workerId", "recordedAt" AS "assignedAt" FROM "CleanupParticipant"
+        WHERE "reportId" = r.id
+        UNION ALL
+        SELECT "workerId", "assignedAt" FROM "CleanupScheduleWorker"
+        WHERE "scheduleId" = r."cleanupScheduleId"
+          AND NOT EXISTS (SELECT 1 FROM "CleanupParticipant" WHERE "reportId" = r.id)
+        UNION ALL
+        SELECT "workerId", "assignedAt" FROM "ReportWorker"
+        WHERE r."cleanupScheduleId" IS NULL AND "reportId" = r.id
+          AND NOT EXISTS (SELECT 1 FROM "CleanupParticipant" WHERE "reportId" = r.id)
+      ) a
+      JOIN "User" w ON w.id = a."workerId"
+    ) crew ON TRUE
+  `;
+}
+
 export async function getDashboardReports(limit: number, period?: DashboardPeriod) {
   const reports = period
     ? await prisma.$queryRaw<DashboardReportRow[]>`
@@ -228,8 +254,8 @@ export async function getDashboardReports(limit: number, period?: DashboardPerio
           CASE WHEN r."isAnonymous" THEN NULL ELSE rep.email END AS "reporterEmail",
           r."assignedToId",
           COALESCE(u."firstName" || ' ' || u."lastName", null) AS "assignedToName",
-          COALESCE(rep_workers."assignedWorkers", '[]'::json) AS "assignedWorkers",
-          COALESCE(rep_workers."reportWorkerNames", schedule_workers."assignedWorkerNames", u."firstName" || ' ' || u."lastName", null) AS "assignedWorkerNames",
+          COALESCE(crew."assignedWorkers", '[]'::json) AS "assignedWorkers",
+          COALESCE(crew."assignedWorkerNames", u."firstName" || ' ' || u."lastName", null) AS "assignedWorkerNames",
           cleaned_by."cleanedByName" AS "cleanedByName",
           cleaned_by."cleanedAt" AS "cleanedAt"
         FROM "Report" r
@@ -256,36 +282,7 @@ export async function getDashboardReports(limit: number, period?: DashboardPerio
           FROM "ReportImage" ri
           WHERE ri."reportId" = r.id
         ) images ON TRUE
-        LEFT JOIN LATERAL (
-          SELECT
-            json_agg(
-              json_build_object(
-                'id', rw_u.id,
-                'firstName', rw_u."firstName",
-                'lastName', rw_u."lastName",
-                'email', rw_u.email
-              ) ORDER BY rw."assignedAt" ASC
-            ) AS "assignedWorkers",
-            string_agg(
-              rw_u."firstName" || ' ' || rw_u."lastName",
-              ', '
-              ORDER BY rw."assignedAt" ASC
-            ) AS "reportWorkerNames"
-          FROM "ReportWorker" rw
-          JOIN "User" rw_u ON rw_u.id = rw."workerId"
-          WHERE rw."reportId" = r.id
-        ) rep_workers ON TRUE
-        LEFT JOIN LATERAL (
-          SELECT string_agg(
-            sw."firstName" || ' ' || sw."lastName",
-            ', '
-            ORDER BY csw."assignedAt" ASC
-          ) AS "assignedWorkerNames"
-          FROM "CleanupSchedule" cs
-          JOIN "CleanupScheduleWorker" csw ON csw."scheduleId" = cs.id
-          JOIN "User" sw ON sw.id = csw."workerId"
-          WHERE cs.id = r."cleanupScheduleId"
-        ) schedule_workers ON TRUE
+        ${reportCrewJoin()}
         LEFT JOIN LATERAL (
           SELECT
             cb."firstName" || ' ' || cb."lastName" AS "cleanedByName",
@@ -334,8 +331,8 @@ export async function getDashboardReports(limit: number, period?: DashboardPerio
           CASE WHEN r."isAnonymous" THEN NULL ELSE rep.email END AS "reporterEmail",
           r."assignedToId",
           COALESCE(u."firstName" || ' ' || u."lastName", null) AS "assignedToName",
-          COALESCE(rep_workers."assignedWorkers", '[]'::json) AS "assignedWorkers",
-          COALESCE(rep_workers."reportWorkerNames", schedule_workers."assignedWorkerNames", u."firstName" || ' ' || u."lastName", null) AS "assignedWorkerNames",
+          COALESCE(crew."assignedWorkers", '[]'::json) AS "assignedWorkers",
+          COALESCE(crew."assignedWorkerNames", u."firstName" || ' ' || u."lastName", null) AS "assignedWorkerNames",
           cleaned_by."cleanedByName" AS "cleanedByName",
           cleaned_by."cleanedAt" AS "cleanedAt"
         FROM "Report" r
@@ -362,36 +359,7 @@ export async function getDashboardReports(limit: number, period?: DashboardPerio
           FROM "ReportImage" ri
           WHERE ri."reportId" = r.id
         ) images ON TRUE
-        LEFT JOIN LATERAL (
-          SELECT
-            json_agg(
-              json_build_object(
-                'id', rw_u.id,
-                'firstName', rw_u."firstName",
-                'lastName', rw_u."lastName",
-                'email', rw_u.email
-              ) ORDER BY rw."assignedAt" ASC
-            ) AS "assignedWorkers",
-            string_agg(
-              rw_u."firstName" || ' ' || rw_u."lastName",
-              ', '
-              ORDER BY rw."assignedAt" ASC
-            ) AS "reportWorkerNames"
-          FROM "ReportWorker" rw
-          JOIN "User" rw_u ON rw_u.id = rw."workerId"
-          WHERE rw."reportId" = r.id
-        ) rep_workers ON TRUE
-        LEFT JOIN LATERAL (
-          SELECT string_agg(
-            sw."firstName" || ' ' || sw."lastName",
-            ', '
-            ORDER BY csw."assignedAt" ASC
-          ) AS "assignedWorkerNames"
-          FROM "CleanupSchedule" cs
-          JOIN "CleanupScheduleWorker" csw ON csw."scheduleId" = cs.id
-          JOIN "User" sw ON sw.id = csw."workerId"
-          WHERE cs.id = r."cleanupScheduleId"
-        ) schedule_workers ON TRUE
+        ${reportCrewJoin()}
         LEFT JOIN LATERAL (
           SELECT
             cb."firstName" || ' ' || cb."lastName" AS "cleanedByName",
@@ -459,8 +427,8 @@ export async function getDashboardReportById(id: string) {
       CASE WHEN r."isAnonymous" THEN NULL ELSE rep.email END AS "reporterEmail",
       r."assignedToId",
       COALESCE(u."firstName" || ' ' || u."lastName", null) AS "assignedToName",
-      COALESCE(rep_workers."assignedWorkers", '[]'::json) AS "assignedWorkers",
-      COALESCE(rep_workers."reportWorkerNames", schedule_workers."assignedWorkerNames", u."firstName" || ' ' || u."lastName", null) AS "assignedWorkerNames",
+      COALESCE(crew."assignedWorkers", '[]'::json) AS "assignedWorkers",
+      COALESCE(crew."assignedWorkerNames", u."firstName" || ' ' || u."lastName", null) AS "assignedWorkerNames",
       cleaned_by."cleanedByName" AS "cleanedByName",
       cleaned_by."cleanedAt" AS "cleanedAt"
     FROM "Report" r
@@ -488,36 +456,7 @@ export async function getDashboardReportById(id: string) {
       FROM "ReportImage" ri
       WHERE ri."reportId" = r.id
     ) images ON TRUE
-    LEFT JOIN LATERAL (
-      SELECT
-        json_agg(
-          json_build_object(
-            'id', rw_u.id,
-            'firstName', rw_u."firstName",
-            'lastName', rw_u."lastName",
-            'email', rw_u.email
-          ) ORDER BY rw."assignedAt" ASC
-        ) AS "assignedWorkers",
-        string_agg(
-          rw_u."firstName" || ' ' || rw_u."lastName",
-          ', '
-          ORDER BY rw."assignedAt" ASC
-        ) AS "reportWorkerNames"
-      FROM "ReportWorker" rw
-      JOIN "User" rw_u ON rw_u.id = rw."workerId"
-      WHERE rw."reportId" = r.id
-    ) rep_workers ON TRUE
-    LEFT JOIN LATERAL (
-      SELECT string_agg(
-        sw."firstName" || ' ' || sw."lastName",
-        ', '
-        ORDER BY csw."assignedAt" ASC
-      ) AS "assignedWorkerNames"
-      FROM "CleanupSchedule" cs
-      JOIN "CleanupScheduleWorker" csw ON csw."scheduleId" = cs.id
-      JOIN "User" sw ON sw.id = csw."workerId"
-      WHERE cs.id = r."cleanupScheduleId"
-    ) schedule_workers ON TRUE
+    ${reportCrewJoin()}
     LEFT JOIN LATERAL (
       SELECT
         cb."firstName" || ' ' || cb."lastName" AS "cleanedByName",

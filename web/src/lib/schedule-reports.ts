@@ -1,10 +1,10 @@
 import type { ReportStatus } from "@/types";
 
 const manualReportStatuses: Record<ReportStatus, ReportStatus[]> = {
-  PENDING: ["VERIFIED"],
+  PENDING: ["VERIFIED", "REJECTED"],
   VERIFIED: [],
-  CLEANUP_SCHEDULED: ["IN_PROGRESS"],
-  IN_PROGRESS: ["CLEANED", "REJECTED"],
+  CLEANUP_SCHEDULED: [],
+  IN_PROGRESS: [],
   CLEANED: [],
   REJECTED: [],
 };

@@ -197,7 +197,7 @@ export class ReportGeoService {
     const where: Prisma.WasteIncidentWhereInput = {};
     if (filters?.status) where.status = filters.status;
     if (filters?.category) where.category = filters.category;
-    if (createdAt) where.reports = { some: visibleReports };
+    where.reports = { some: visibleReports };
 
     let incidents: IncidentMapData[] = [];
 

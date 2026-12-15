@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   cleanRemarks,
   formatLongDate,
+  generateCleanupReportPdf,
   generateConsolidatedCleanupReportPdf,
+  getCleanupReportDate,
   getSignaturesHeight,
   hasValidCombinedReport,
   type CleanupReportData,
@@ -79,6 +81,23 @@ describe("Combined Clean-up Drive Report PDF generation", () => {
     expect(formatLongDate(undefined)).toBe("");
   });
 
+  it("uses the selected report's Manila creation day even in a multi-day schedule", () => {
+    const grouped = [
+      { createdAt: "2026-11-15T01:00:00.000Z" },
+      { createdAt: "2026-11-18T16:00:00.000Z" },
+    ];
+    const selected = new Date(grouped[1].createdAt);
+    expect(getCleanupReportDate(selected, grouped)).toBe("2026-11-19");
+    expect(getCleanupReportDate(selected)).toBe("2026-11-19");
+    expect(formatLongDate(selected)).toBe("November 19, 2026");
+    expect(formatLongDate(getCleanupReportDate(selected))).toBe("November 19, 2026");
+    expect(getCleanupReportDate("2026-11-19T15:59:59Z")).toBe("2026-11-19");
+    expect(getCleanupReportDate("2026-11-19T16:00:00Z")).toBe("2026-11-20");
+    expect(getCleanupReportDate(undefined, grouped)).toBe("2026-11-15");
+    expect(getCleanupReportDate(undefined, [])).toBe("");
+    expect(getCleanupReportDate("invalid")).toBe("");
+  });
+
   it("generates a consolidated clean-up drive report PDF using submitted form data", async () => {
     const mockReport: ConsolidatedCleanupReport = {
       scheduleId: "18b13f4c-1234-5678-abcd-000000000000",
@@ -125,12 +144,12 @@ describe("Combined Clean-up Drive Report PDF generation", () => {
         },
       ],
       equipment: ["Rakes", "Gloves"],
-      generatedAt: "2026-11-11T00:00:00.000Z",
+      generatedAt: "2026-12-14T00:00:00.000Z",
     };
 
     const mockFormData: CleanupReportData = {
       cudNumber: "042",
-      reportDate: "2026-11-11",
+      reportDate: "2026-11-19",
       forName: "ENGR. FELIX JONASES P. SENAJON, EnP., MEP-Envi.",
       forPosition: "CGDH, CENRO",
       dateConducted: "2026-11-13",
@@ -165,7 +184,19 @@ describe("Combined Clean-up Drive Report PDF generation", () => {
     const textCalls = pdfMocks.text.mock.calls.map((call) => call[0]);
     expect(textCalls.some((t) => typeof t === "string" && t.includes("042"))).toBe(true);
     expect(textCalls).toContain("Coastal Clean-up");
+    expect(textCalls).toContain("November 19, 2026");
+    expect(textCalls).not.toContain("December 14, 2026");
     expect(textCalls).toContain("ENGR. FELIX JONASES P. SENAJON, EnP., MEP-Envi.");
+
+    pdfMocks.text.mockClear();
+    await generateCleanupReportPdf(mockFormData, "single.pdf");
+    expect(pdfMocks.text.mock.calls.map(([value]) => value)).toContain("November 19, 2026");
+
+    pdfMocks.text.mockClear();
+    await generateConsolidatedCleanupReportPdf(mockReport);
+    const defaultText = pdfMocks.text.mock.calls.map(([value]) => value);
+    expect(defaultText).toContain("November 10, 2026");
+    expect(defaultText).not.toContain("December 14, 2026");
   });
 
   describe("Combined report conditional visibility logic", () => {

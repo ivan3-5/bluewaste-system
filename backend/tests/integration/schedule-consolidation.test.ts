@@ -19,6 +19,7 @@ vi.mock("../../src/services/notification.service", () => ({
 
 describe("Schedule Consolidation Service", () => {
   beforeEach(() => {
+    prismaMock.$queryRaw.mockResolvedValue([]);
     vi.clearAllMocks();
     prismaMock.$transaction.mockImplementation(async (arg: any) => {
       if (Array.isArray(arg)) {
@@ -83,6 +84,56 @@ describe("Schedule Consolidation Service", () => {
     updatedAt: new Date("2026-11-02T11:00:00Z"),
   };
 
+  describe("shared tasks", () => {
+    const task = {
+      ...report1, reporterId: null, assignedToId: worker1.id, cleanupScheduleId: "schedule",
+      assignedWorkers: [{ workerId: "previous-worker" }], status: ReportStatus.CLEANUP_SCHEDULED,
+      cleanupSchedule: { workers: [worker1, worker2].map((worker) => ({ workerId: worker.id, worker })) },
+    };
+
+    it("shows the current crew on the second worker's task details", async () => {
+      prismaMock.report.findFirst.mockResolvedValueOnce(task as never);
+      const result = await ReportCrudService.findById(task.id, worker2);
+      expect(prismaMock.report.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ id: task.id, OR: expect.arrayContaining([
+          { cleanupSchedule: { is: { status: { not: "CANCELLED" }, workers: { some: { workerId: worker2.id } } } } },
+        ]) }),
+      }));
+      expect(result.assignedWorkers.map(({ workerId }) => workerId)).toEqual([worker1.id, worker2.id]);
+    });
+
+    it("allows the second worker to start only this task and acknowledges a teammate's retry", async () => {
+      const started = { ...task, status: ReportStatus.IN_PROGRESS };
+      prismaMock.report.findFirst.mockResolvedValueOnce(task as never).mockResolvedValueOnce(started as never);
+      prismaMock.report.update.mockResolvedValueOnce(started as never);
+      prismaMock.cleanupSchedule.findUnique.mockResolvedValue(null);
+      const propagate = vi.spyOn(ReportDedupService, "propagateStatusToSiblings");
+      try {
+        await expect(ReportCrudService.updateStatus(task.id, ReportStatus.IN_PROGRESS, worker2))
+          .resolves.toMatchObject({ changed: true });
+        await expect(ReportCrudService.updateStatus(task.id, ReportStatus.IN_PROGRESS, worker1))
+          .resolves.toMatchObject({ changed: false });
+        expect(prismaMock.statusHistory.create).toHaveBeenCalledTimes(1);
+        expect(prismaMock.statusHistory.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ changedById: worker2.id, reportId: task.id }),
+        });
+        expect(propagate).not.toHaveBeenCalled();
+      } finally {
+        propagate.mockRestore();
+      }
+    });
+
+    it("rejects a conflicting direct reassignment when the report has been scheduled", async () => {
+      prismaMock.report.findFirst.mockResolvedValue(task as never);
+      prismaMock.user.findMany.mockResolvedValue([worker2] as never);
+      prismaMock.reportWorker.findMany.mockResolvedValue([]);
+      await expect(ReportCrudService.assignWorker(task.id, [worker2.id], "admin"))
+        .rejects.toThrow("Edit the cleanup schedule");
+      expect(prismaMock.reportWorker.deleteMany).not.toHaveBeenCalled();
+      expect(prismaMock.report.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe("isSameCalendarDay helper", () => {
     it("returns true for same calendar date regardless of slight UTC/local hour difference", () => {
       const d1 = new Date("2027-01-15T08:00:00Z");
@@ -123,7 +174,7 @@ describe("Schedule Consolidation Service", () => {
 
   it("rejects marking a report as scheduled without creating a cleanup", async () => {
     prismaMock.report.findFirst.mockResolvedValue(report1 as never);
-    await expect(ReportCrudService.updateStatus(report1.id, ReportStatus.CLEANUP_SCHEDULED, "admin-1"))
+    await expect(ReportCrudService.updateStatus(report1.id, ReportStatus.CLEANUP_SCHEDULED, { id: "admin-1", role: "LGU_ADMIN" }))
       .rejects.toThrow("Use Schedule Cleanup to create and link a cleanup schedule.");
     expect(prismaMock.report.update).not.toHaveBeenCalled();
   });
@@ -137,7 +188,7 @@ describe("Schedule Consolidation Service", () => {
     prismaMock.report.update.mockResolvedValue(report1 as never);
     const propagate = vi.spyOn(ReportDedupService, "propagateStatusToSiblings");
     try {
-      await expect(ReportCrudService.updateStatus(report1.id, ReportStatus.VERIFIED, "admin-1"))
+      await expect(ReportCrudService.updateStatus(report1.id, ReportStatus.VERIFIED, { id: "admin-1", role: "LGU_ADMIN" }))
         .resolves.toMatchObject({ changed: true, report: { status: ReportStatus.VERIFIED } });
       expect(propagate).not.toHaveBeenCalled();
     } finally {
@@ -458,7 +509,7 @@ describe("Schedule Consolidation Service", () => {
       prismaMock.cleanupSchedule.findUnique.mockResolvedValue({ ...active, status: "COMPLETED" } as never);
 
       await expect(ScheduleService.update(active.id, { addReportIds: [report2.id] }, "admin-1"))
-        .rejects.toThrow("upcoming or ongoing cleanup schedule");
+        .rejects.toThrow("schedule status has changed");
       expect(prismaMock.report.updateMany).not.toHaveBeenCalled();
     });
   });
@@ -476,7 +527,7 @@ describe("Schedule Consolidation Service", () => {
       prismaMock.report.updateManyAndReturn.mockResolvedValue([{ id: report1.id }, { id: report2.id }] as never);
       prismaMock.statusHistory.createMany.mockResolvedValue({ count: 2 });
 
-      await ScheduleService.updateStatus("sched-1", "ONGOING", "worker-1");
+      await ScheduleService.updateStatus("sched-1", "ONGOING", worker1.id, undefined, true);
 
       expect(prismaMock.report.updateManyAndReturn).toHaveBeenCalledWith({
         where: { cleanupScheduleId: "sched-1", isDeleted: false, status: ReportStatus.CLEANUP_SCHEDULED },

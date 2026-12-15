@@ -39,7 +39,7 @@ export function useReports(filters: ReportFilters = {}) {
   });
 }
 
-export function useReport(id: string) {
+export function useReport(id: string, options?: { refetchInterval?: number }) {
   return useQuery<Report>({
     queryKey: ["report", id],
     queryFn: async () => {
@@ -47,6 +47,7 @@ export function useReport(id: string) {
       return data;
     },
     enabled: !!id,
+    refetchInterval: options?.refetchInterval,
   });
 }
 
@@ -166,6 +167,8 @@ export function useUpdateReportStatus() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["reports"] });
       queryClient.invalidateQueries({ queryKey: ["report"] });
+      queryClient.invalidateQueries({ queryKey: ["assigned-reports"] });
+      queryClient.invalidateQueries({ queryKey: ["my-schedules"] });
       queryClient.invalidateQueries({ queryKey: ["map-data"] });
     },
   });
@@ -245,6 +248,8 @@ export function useUploadReportImages() {
       void queryClient.invalidateQueries({ queryKey: ["report", reportId] });
       if (type === "REPORT") {
         void queryClient.invalidateQueries({ queryKey: ["my-reports"] });
+      } else {
+        void queryClient.invalidateQueries({ queryKey: ["assigned-reports"] });
       }
     },
   });
@@ -274,6 +279,7 @@ export function useAssignedReports(
 ) {
   return useQuery<PaginatedResponse<Report>>({
     queryKey: ["assigned-reports", filters],
+    refetchInterval: 30_000,
     queryFn: async () => {
       const params = new URLSearchParams();
       Object.entries(filters).forEach(([key, value]) => {
@@ -296,6 +302,9 @@ export function useRestoreSpamReport() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["reports"] });
+      queryClient.invalidateQueries({ queryKey: ["map-data"] });
+      queryClient.invalidateQueries({ queryKey: ["my-reports"] });
+      queryClient.invalidateQueries({ queryKey: ["activity-logs"] });
       queryClient.invalidateQueries({ queryKey: ["report"] });
     },
   });
@@ -311,6 +320,9 @@ export function useDeleteSpamReport() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["reports"] });
+      queryClient.invalidateQueries({ queryKey: ["map-data"] });
+      queryClient.invalidateQueries({ queryKey: ["my-reports"] });
+      queryClient.invalidateQueries({ queryKey: ["activity-logs"] });
       queryClient.invalidateQueries({ queryKey: ["report"] });
     },
   });

@@ -17,6 +17,7 @@ import { useAuth } from "@/providers/AuthProvider";
 import { useUpdateReportStatus } from "@/hooks/useReports";
 import { getApiErrorMessage } from "@/lib/apiError";
 import { getManualReportStatuses } from "@/lib/schedule-reports";
+import { formatLongDate } from "@/lib/schedule-date";
 import { cn } from "@/lib/utils";
 import {
   Select,
@@ -412,11 +413,7 @@ export function ReportsTable({
                       )}
                     </td>
                     <td className="px-4 py-3 text-sm text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                      {new Date(report.reportedAt).toLocaleDateString("en-US", {
-                        month: "long",
-                        day: "numeric",
-                        year: "numeric",
-                      })}
+                      {formatLongDate(report.reportedAt)}
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">

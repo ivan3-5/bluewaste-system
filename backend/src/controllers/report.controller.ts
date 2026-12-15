@@ -247,17 +247,7 @@ export class ReportController {
 
   static async restoreSpam(req: AuthRequest, res: Response) {
     try {
-      const report = await ReportSpamService.restoreSpam(req.params.id);
-      await ActivityLogService.log({
-        userId: req.user?.id,
-        userName: formatActorName(req.user),
-        userRole: req.user?.role,
-        action: "SPAM_REPORT_RESTORED",
-        category: "REPORT",
-        description: `Restored spam report "${report.title}"`,
-        entityType: "Report",
-        entityId: report.id,
-      });
+      const report = await ReportSpamService.restoreSpam(req.params.id, req.user!);
       res.json(report);
     } catch (error) {
       handleControllerError(

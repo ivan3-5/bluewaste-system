@@ -26,7 +26,7 @@ export async function GET() {
         isDeleted: false,
         isSpam: false,
         category: "with_waste",
-        NOT: { analysisStatus: "CLEAN" },
+        OR: [{ analysisStatus: null }, { analysisStatus: "DIRTY" }],
       },
     }),
     prisma.report.count({

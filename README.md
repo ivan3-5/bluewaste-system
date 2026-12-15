@@ -145,7 +145,6 @@ that existed before the email-verification migration remain verified.
 
 ```dotenv
 DATABASE_URL="postgresql://postgres:local-password@localhost:5432/bluewaste?schema=public"
-DATABASE_URL_UNPOOLED="postgresql://postgres:local-password@localhost:5432/bluewaste?schema=public"
 NEXT_PUBLIC_API_URL="http://localhost:5000/api"
 BACKEND_API_URL="http://localhost:5000/api"
 USE_GEMINI="false"
@@ -155,9 +154,9 @@ GEMINI_API_KEY="your-gemini-api-key"
 
 The web server reads these settings from `web/.env.local` locally or from the
 web deployment's environment in production. Point the web and backend at the
-same database. For managed PostgreSQL, use its pooled connection string as
-`DATABASE_URL` and its direct connection string as `DATABASE_URL_UNPOOLED` on
-the web deployment. Keep both variables server-side. `USE_GEMINI=false` (the default)
+same database. For managed PostgreSQL, use the pooled connection string as
+`DATABASE_URL` for each server. Supply the direct URL as `DATABASE_URL` only
+in the migration job. Keep connection strings server-side. `USE_GEMINI=false` (the default)
 uses `YOLO_API_URL`; set it to `true` to use Gemini and configure
 `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`). Restart the web server after
 changing them. The backend's separate background analysis has its own
@@ -205,6 +204,15 @@ to the web server's API base, such as
 `--dart-define=ANALYSIS_API_BASE_URL=http://10.0.2.2:3000/api` on the emulator.
 
 ## 3) Prepare Database
+
+Both workspaces use `@prisma/client` generated from `backend/prisma/schema.prisma`.
+Build from the repository root with both workspaces available. Apply
+`20261215010000_stabilize_cleanup_workflow` before starting the updated API or web
+server. Older clients do not record proof ownership. Stop processes using
+the Prisma engine before regenerating on Windows.
+
+The [Phase 2 verification guide](docs/PHASE2.md) covers the workflow rules,
+data preserved by the migration and a disposable PostgreSQL test.
 
 Apply the committed Prisma migrations from the repository root against the
 database configured in `backend/.env`:

@@ -10,6 +10,8 @@ import {
   buildPaginatedResponse,
 } from "../utils/pagination";
 import { NotificationService } from "./notification.service";
+import { ReportDedupService } from "./report-dedup.service";
+import { GeoCache } from "../utils/geo-cache";
 import { logger } from "../utils/logger";
 
 const scheduleInclude = {
@@ -77,6 +79,26 @@ async function writeSchedule<T>(write: (tx: Prisma.TransactionClient) => Promise
     // Prisma rolled the transaction back after a write conflict or deadlock.
     return prisma.$transaction(write, scheduleTransactionOptions);
   }
+}
+
+// Keep completed locations linked for historical reports and PDFs.
+async function releaseReports(tx: Prisma.TransactionClient, scheduleId: string, reportIds?: string[]) {
+  const where = { cleanupScheduleId: scheduleId, ...(reportIds && { id: { in: reportIds } }) };
+  const released = await tx.report.updateManyAndReturn({
+    where: { ...where, status: { in: ["CLEANUP_SCHEDULED", "IN_PROGRESS"] } },
+    data: { status: "VERIFIED" },
+    select: { id: true },
+  });
+  await tx.report.updateMany({
+    where: { ...where, status: { not: "CLEANED" } },
+    data: { cleanupScheduleId: null, assignedToId: null },
+  });
+  await ReportDedupService.syncForReports(tx, released.map((r) => r.id));
+  return released;
+}
+
+function scheduleAccess(id: string, workerId?: string) {
+  return { id, ...(workerId !== undefined && { workers: { some: { workerId } } }) };
 }
 
 export function isSameCalendarDay(d1: Date, d2: Date): boolean {
@@ -215,6 +237,7 @@ export class ScheduleService {
         });
       }
 
+      await ReportDedupService.syncForReports(tx, newReportIds);
       return {
         schedule: await tx.cleanupSchedule.findUniqueOrThrow({
           where: { id: schedule.id },
@@ -236,6 +259,7 @@ export class ScheduleService {
       }).catch((error) => logger.warn({ err: error, scheduleId: schedule.id, workerId }, "Could not notify schedule worker")),
     ));
 
+    await GeoCache.invalidateAll();
     await this.notifyCrewOfAdditionalReports(schedule, crewToNotify);
 
     return schedule;
@@ -253,11 +277,11 @@ export class ScheduleService {
     }).catch((error) => logger.warn({ err: error, scheduleId: schedule.id, userId }, "Could not notify schedule worker"))));
   }
 
-  static async findById(id: string) {
-    await this.syncScheduleStatus(id);
+  static async findById(id: string, workerId?: string) {
+    await this.syncScheduleStatus(id, undefined, workerId);
 
     const schedule = await prisma.cleanupSchedule.findUnique({
-      where: { id },
+      where: scheduleAccess(id, workerId),
       include: scheduleInclude,
     });
 
@@ -285,7 +309,8 @@ export class ScheduleService {
     },
     adminId: string,
   ) {
-    const { schedule, newWorkerIds, crewToNotify } = await writeSchedule(async (tx) => {
+    const { schedule, newWorkerIds, crewToNotify, notifications } = await writeSchedule(async (tx) => {
+      const notifications: Awaited<ReturnType<typeof NotificationService.createEntry>>[] = [];
       await tx.$queryRaw`SELECT id FROM "CleanupSchedule" WHERE id = ${id} FOR UPDATE`;
       const existing = await tx.cleanupSchedule.findUnique({
         where: { id },
@@ -296,6 +321,13 @@ export class ScheduleService {
       });
       if (!existing) throw new Error("Schedule not found");
 
+      if (existing.archivedAt || existing.status === "COMPLETED" || existing.status === "CANCELLED") {
+        throw new Error("This schedule status has changed. Refresh and try again.");
+      }
+      // Starting and completing operations must use the guarded status endpoint.
+      if (data.status && data.status !== existing.status && data.status !== "CANCELLED") {
+        throw new Error("This schedule status has changed. Refresh and try again.");
+      }
       const updateData: Prisma.CleanupScheduleUpdateInput = {};
       if (data.title !== undefined) updateData.title = data.title;
       if (data.description !== undefined) updateData.description = data.description;
@@ -344,8 +376,7 @@ export class ScheduleService {
           `;
         }
         if (addedReportIds.length > 0) {
-          if (existing.status === "COMPLETED" || existing.status === "CANCELLED" ||
-            nextStatus === "COMPLETED" || nextStatus === "CANCELLED") {
+          if (nextStatus === "COMPLETED" || nextStatus === "CANCELLED") {
             throw new Error("New reports can only be added to an upcoming or ongoing cleanup schedule.");
           }
           const reports = await tx.report.findMany({
@@ -377,15 +408,11 @@ export class ScheduleService {
           });
         }
         if (removedReportIds.length > 0) {
-          const released = await tx.report.updateManyAndReturn({
-            where: { id: { in: removedReportIds }, status: { in: ["CLEANUP_SCHEDULED", "IN_PROGRESS"] } },
-            data: { status: "VERIFIED" },
-            select: { id: true },
+          const completed = await tx.report.count({
+            where: { id: { in: removedReportIds }, status: "CLEANED" },
           });
-          await tx.report.updateMany({
-            where: { id: { in: removedReportIds } },
-            data: { cleanupScheduleId: null },
-          });
+          if (completed) throw new Error("Completed cleanup records are locked.");
+          const released = await releaseReports(tx, id, removedReportIds);
           if (released.length > 0) {
             await tx.statusHistory.createMany({
               data: released.map(({ id: reportId }) => ({
@@ -399,16 +426,34 @@ export class ScheduleService {
         }
       }
 
-      if (data.workerIds !== undefined && workerIds[0]) {
+      if (nextStatus === "CANCELLED") {
+        const released = await releaseReports(tx, id);
+        if (released.length) {
+          await tx.statusHistory.createMany({
+            data: released.map(({ id: reportId }) => ({
+              reportId,
+              newStatus: "VERIFIED",
+              notes: "Cleanup schedule cancelled. Report returned to verified pool.",
+              changedById: adminId,
+            })),
+          });
+        }
+      } else if (data.workerIds !== undefined && workerIds[0]) {
         await tx.report.updateMany({
-          where: { cleanupScheduleId: id },
+          where: { cleanupScheduleId: id, status: { not: "CLEANED" } },
           data: { assignedToId: workerIds[0] },
         });
       }
-      const schedule = await tx.cleanupSchedule.update({ where: { id }, data: updateData, include: scheduleInclude });
+      await ReportDedupService.syncForReports(tx, addedReportIds);
+      const saved = await tx.cleanupSchedule.update({ where: { id }, data: updateData, include: scheduleInclude });
+      const synced = await this.syncScheduleStatus(id, adminId, undefined, tx, notifications);
+      const schedule = synced && synced.status !== saved.status
+        ? await tx.cleanupSchedule.findUniqueOrThrow({ where: { id }, include: scheduleInclude })
+        : saved;
       return {
         schedule,
-        newWorkerIds,
+        notifications,
+        newWorkerIds: nextStatus === "CANCELLED" ? [] : newWorkerIds,
         crewToNotify: addedReportIds.length > 0 ? workerIds.filter((workerId) => existingWorkerIds.includes(workerId)) : [],
       };
     });
@@ -419,12 +464,10 @@ export class ScheduleService {
       message: `You have been assigned to "${schedule.title}" at ${schedule.barangay} on ${scheduleDateFormatter.format(schedule.scheduledAt)}.`,
       type: "CLEANUP_SCHEDULE",
     }).catch((error) => logger.warn({ err: error, scheduleId: id, userId }, "Could not notify schedule worker"))));
+    await GeoCache.invalidateAll();
     await this.notifyCrewOfAdditionalReports(schedule, crewToNotify);
 
-    const synced = await this.syncScheduleStatus(id, adminId);
-    if (synced && synced.status !== schedule.status) {
-      return prisma.cleanupSchedule.findUniqueOrThrow({ where: { id }, include: scheduleInclude });
-    }
+    for (const notification of notifications) NotificationService.publish(notification);
     return schedule;
   }
 
@@ -447,12 +490,14 @@ export class ScheduleService {
       if (isWorker && !workerIds.includes(userId)) {
         throw new Error("Insufficient permissions.");
       }
-      if (isWorker && status !== existing.status &&
-        !(existing.status === "UPCOMING" && status === "ONGOING") &&
-        !(existing.status === "ONGOING" && status === "COMPLETED")) {
+      const start = existing.status === "UPCOMING" && status === "ONGOING" && isWorker;
+      const complete = existing.status === "ONGOING" && status === "COMPLETED";
+      const cancel = !isWorker && status === "CANCELLED" &&
+        (existing.status === "UPCOMING" || existing.status === "ONGOING");
+      if (existing.archivedAt || (status !== existing.status && !start && !complete && !cancel)) {
         throw new Error("This schedule status has changed. Refresh and try again.");
       }
-      if (status === existing.status && notes === undefined) {
+      if (status === existing.status && (notes === undefined || status === "COMPLETED" || status === "CANCELLED")) {
         return {
           schedule: await tx.cleanupSchedule.findUniqueOrThrow({ where: { id }, include: scheduleInclude }),
           workerIds,
@@ -469,6 +514,7 @@ export class ScheduleService {
           where: { cleanupScheduleId: id, isDeleted: false },
           select: { status: true },
         });
+        if (!reports.length) throw new Error("Cannot mark cleanup schedule as completed: no active locations.");
         const uncleaned = reports.filter((report) => report.status !== ReportStatus.CLEANED).length;
         if (uncleaned > 0) {
           throw new Error(
@@ -479,23 +525,19 @@ export class ScheduleService {
           updateData.verifiedBy = { connect: { id: userId } };
           updateData.verifiedAt = new Date();
         }
-      } else if (existing.status === "COMPLETED") {
-        updateData.verifiedBy = { disconnect: true };
-        updateData.verifiedAt = null;
       }
 
-      if (status === "ONGOING" || status === "CANCELLED") {
+      if (start || cancel) {
         const reportStatus = status === "ONGOING" ? ReportStatus.IN_PROGRESS : ReportStatus.VERIFIED;
-        const where: Prisma.ReportWhereInput = {
-          cleanupScheduleId: id,
-          ...(status === "ONGOING" ? { isDeleted: false, status: ReportStatus.CLEANUP_SCHEDULED } : {}),
-        };
-        const reports = await tx.report.updateManyAndReturn({
-          where,
-          data: { status: reportStatus, ...(status === "CANCELLED" ? { cleanupScheduleId: null } : {}) },
-          select: { id: true },
-        });
+        const reports = status === "CANCELLED"
+          ? await releaseReports(tx, id)
+          : await tx.report.updateManyAndReturn({
+              where: { cleanupScheduleId: id, isDeleted: false, status: ReportStatus.CLEANUP_SCHEDULED },
+              data: { status: reportStatus },
+              select: { id: true },
+            });
         if (reports.length > 0) {
+          if (status === "ONGOING") await ReportDedupService.syncForReports(tx, reports.map((r) => r.id));
           await tx.statusHistory.createMany({
             data: reports.map(({ id: reportId }) => ({
               reportId,
@@ -518,6 +560,7 @@ export class ScheduleService {
     });
 
     if (!changed) return schedule;
+    await GeoCache.invalidateAll();
     // Notify assigned workers about status change
     const statusLabels: Record<string, string> = {
       UPCOMING: "Upcoming",
@@ -540,37 +583,44 @@ export class ScheduleService {
     return schedule;
   }
 
-  static async delete(id: string) {
-    const existing = await prisma.cleanupSchedule.findUnique({
-      where: { id },
-      include: { workers: { select: { workerId: true } } },
+  static async delete(id: string, adminId: string) {
+    const existing = await writeSchedule(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "CleanupSchedule" WHERE id = ${id} FOR UPDATE`;
+      const schedule = await tx.cleanupSchedule.findUnique({
+        where: { id },
+        include: { workers: { select: { workerId: true } } },
+      });
+      if (!schedule || schedule.archivedAt) throw new Error("Schedule not found");
+      const released = await releaseReports(tx, id);
+      if (released.length) {
+        await tx.statusHistory.createMany({
+          data: released.map(({ id: reportId }) => ({
+            reportId, newStatus: "VERIFIED", changedById: adminId,
+            notes: "Schedule archived. Returned to the verified pool.",
+          })),
+        });
+      }
+      await tx.cleanupSchedule.update({
+        where: { id },
+        data: { archivedAt: new Date(), status: schedule.status === "COMPLETED" ? "COMPLETED" : "CANCELLED" },
+      });
+      return schedule;
     });
+    await GeoCache.invalidateAll();
 
-    if (!existing) {
-      throw new Error("Schedule not found");
-    }
-
-    // Revert any linked reports back to VERIFIED and clear their cleanupScheduleId
-    await prisma.report.updateMany({
-      where: { cleanupScheduleId: id },
-      data: { status: "VERIFIED", cleanupScheduleId: null },
-    });
-
-    await prisma.cleanupSchedule.delete({ where: { id } });
-
-    // Notify assigned workers about cancellation
+    // Archived schedules remain accessible through historical report links.
     await Promise.all(
       existing.workers.map((w) =>
         NotificationService.create({
           userId: w.workerId,
-          title: "Cleanup Schedule Cancelled",
-          message: `"${existing.title}" at ${existing.barangay} has been cancelled and removed.`,
+          title: "Cleanup Schedule Archived",
+          message: `"${existing.title}" at ${existing.barangay} was archived. Completed locations remain on record.`,
           type: "CLEANUP_SCHEDULE",
-        }),
+        }).catch((err) => logger.warn({ err, scheduleId: id }, "Could not notify worker about archive")),
       ),
     );
 
-    return { message: "Schedule deleted successfully" };
+    return { message: "Schedule archived successfully" };
   }
 
   /**
@@ -583,10 +633,14 @@ export class ScheduleService {
    *   does not mark as completed.
    * - Never auto-completes CANCELLED schedules.
    */
-  static async syncScheduleStatus(scheduleId: string, verifierId?: string) {
+  static async syncScheduleStatus(
+    scheduleId: string, verifierId?: string, workerId?: string,
+    db: Prisma.TransactionClient = prisma,
+    notifications?: Awaited<ReturnType<typeof NotificationService.createEntry>>[],
+  ) {
     try {
-      const schedule = await prisma.cleanupSchedule.findUnique({
-        where: { id: scheduleId },
+      const schedule = await db.cleanupSchedule.findUnique({
+        where: scheduleAccess(scheduleId, workerId),
         include: {
           reports: {
             where: { isDeleted: false },
@@ -620,7 +674,7 @@ export class ScheduleService {
           updateData.verifiedBy = { connect: { id: verifierId } };
         }
 
-        const updated = await prisma.cleanupSchedule.update({
+        const updated = await db.cleanupSchedule.update({
           where: {
             id: scheduleId,
             status: { in: ["UPCOMING", "ONGOING"] },
@@ -633,18 +687,16 @@ export class ScheduleService {
           include: scheduleInclude,
         });
 
-        // Notify assigned workers about automatic completion
-        await Promise.all(
-          schedule.workers.map((w) =>
-            NotificationService.create({
-              userId: w.workerId,
-              title: "Cleanup Schedule Completed",
-              message: `"${schedule.title}" has been automatically marked as Completed because all associated waste reports are cleaned.`,
-              type: "CLEANUP_SCHEDULE",
-            }).catch(() => { }),
-          ),
-        );
-
+        for (const { workerId } of schedule.workers) {
+          const notice = {
+            userId: workerId,
+            title: "Cleanup Schedule Completed",
+            message: `"${schedule.title}" has been completed. All locations are clean.`,
+            type: "CLEANUP_SCHEDULE",
+          };
+          if (notifications) notifications.push(await NotificationService.createEntry(notice, db));
+          else await NotificationService.create(notice).catch(() => {});
+        }
         return updated;
       }
 
@@ -657,7 +709,7 @@ export class ScheduleService {
             r.status === ReportStatus.CLEANED,
         )
       ) {
-        const updated = await prisma.cleanupSchedule.update({
+        const updated = await db.cleanupSchedule.update({
           where: { id: scheduleId, status: "UPCOMING" },
           data: { status: "ONGOING" },
           include: scheduleInclude,
@@ -667,6 +719,7 @@ export class ScheduleService {
 
       return schedule;
     } catch (err) {
+      if (notifications) throw err;
       console.warn("Failed to sync cleanup schedule status:", scheduleId, err);
       return null;
     }
@@ -760,7 +813,7 @@ export class ScheduleService {
       limit: filters.limit,
     });
 
-    const where: Prisma.CleanupScheduleWhereInput = {};
+    const where: Prisma.CleanupScheduleWhereInput = { archivedAt: null };
 
     if (filters.status) {
       where.status = filters.status as CleanupScheduleStatus;
@@ -847,6 +900,7 @@ export class ScheduleService {
     });
 
     const where: Prisma.CleanupScheduleWhereInput = {
+      archivedAt: null,
       workers: { some: { workerId } },
     };
 
@@ -873,11 +927,11 @@ export class ScheduleService {
    * reporting citizens, locations, waste classifications, quantities, assigned workers,
    * and completion verification status for a specific schedule.
    */
-  static async getConsolidatedReport(scheduleId: string) {
-    await this.syncScheduleStatus(scheduleId);
+  static async getConsolidatedReport(scheduleId: string, workerId?: string) {
+    await this.syncScheduleStatus(scheduleId, undefined, workerId);
 
     const schedule = await prisma.cleanupSchedule.findUnique({
-      where: { id: scheduleId },
+      where: scheduleAccess(scheduleId, workerId),
       include: {
         createdBy: {
           select: { id: true, firstName: true, lastName: true, email: true },
@@ -906,6 +960,9 @@ export class ScheduleService {
               select: { id: true, firstName: true, lastName: true, email: true },
             },
             images: true,
+            cleanupParticipants: { include: { worker: {
+              select: { id: true, firstName: true, lastName: true, email: true, phone: true },
+            } } },
             statusHistory: {
               orderBy: { createdAt: "desc" },
               take: 5,
@@ -936,6 +993,13 @@ export class ScheduleService {
     const inProgressCount = schedule.reports.filter((r) => r.status === "IN_PROGRESS").length;
     const scheduledCount = schedule.reports.filter((r) => r.status === "CLEANUP_SCHEDULED").length;
 
+    const roster = new Map(schedule.workers.map(({ worker }) => [worker.id, worker]));
+    if (schedule.reports.length && schedule.reports.every((r) => r.status === "CLEANED" && r.cleanupParticipants?.length)) {
+      roster.clear();
+    }
+    for (const report of schedule.reports) {
+      for (const { worker } of report.cleanupParticipants ?? []) roster.set(worker.id, worker);
+    }
     const groupedReports = schedule.reports.map((r) => ({
       id: r.id,
       title: r.title,
@@ -1003,13 +1067,7 @@ export class ScheduleService {
         scheduledReportsCount: scheduledCount,
         isFullyCleaned: totalReports > 0 && cleanedCount === totalReports,
       },
-      assignedWorkers: schedule.workers.map((w) => ({
-        id: w.worker.id,
-        firstName: w.worker.firstName,
-        lastName: w.worker.lastName,
-        email: w.worker.email,
-        phone: w.worker.phone,
-      })),
+      assignedWorkers: Array.from(roster.values()),
       groupedReports,
       equipment: schedule.equipment,
       generatedAt: new Date().toISOString(),

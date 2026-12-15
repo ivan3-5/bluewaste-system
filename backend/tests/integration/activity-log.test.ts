@@ -1,3 +1,4 @@
+import { assignedWorkerFilter } from "../../src/services/report-assignment";
 import express from "express";
 import jwt from "jsonwebtoken";
 import request from "supertest";
@@ -92,7 +93,10 @@ describe("Admin report list filtering", () => {
       .expect(200);
 
     expect(prismaMock.report.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ isDeleted: false, isSpam }),
+      where: expect.objectContaining({
+        isDeleted: false,
+        ...(isSpam ? { AND: [{ OR: [{ isSpam: true }, { severity: "SPAM" }] }] } : { isSpam: false }),
+      }),
     }));
   });
 });
@@ -447,25 +451,23 @@ describe("Activity Log Feature", () => {
       expect(prismaMock.report.findFirst).toHaveBeenCalledWith({
         where: expect.objectContaining({
           id: reportId,
-          OR: [
-            { assignedToId: workerId },
-            { assignedWorkers: { some: { workerId } } },
-          ],
+          ...assignedWorkerFilter(workerId),
         }),
       });
       expect(prismaMock.report.update).not.toHaveBeenCalled();
       expect(prismaMock.activityLog.create).not.toHaveBeenCalled();
     });
 
-    it("records cleanup completion and notifies the citizen and schedule worker", async () => {
+    it("credits the second worker for completion using shared proof and notifies the crew", async () => {
+      const scheduleId = "schedule-1";
       const existingReport = {
         id: reportId,
         title: "Coastal plastic",
         status: "IN_PROGRESS",
         reporterId: citizenId,
-        assignedToId: workerId,
+        assignedToId: "primary-worker",
+        cleanupScheduleId: scheduleId,
       };
-      const scheduleId = "schedule-1";
       const reporterNotification = { id: "notification-1", userId: citizenId };
       prismaMock.$transaction.mockImplementation(async (transaction) => {
         if (typeof transaction !== "function") throw new Error("Expected an interactive transaction");
@@ -477,17 +479,17 @@ describe("Activity Log Feature", () => {
       prismaMock.activityLog.create.mockResolvedValueOnce({ id: "log-clean" } as never);
       prismaMock.user.findMany.mockResolvedValueOnce([]);
       prismaMock.report.findUnique.mockResolvedValue(null);
-      prismaMock.report.findMany.mockResolvedValueOnce([{ cleanupScheduleId: scheduleId }] as never);
       prismaMock.cleanupSchedule.findUnique.mockResolvedValueOnce({
         id: scheduleId,
         title: "Beach cleanup",
         status: "ONGOING",
         reports: [{ id: reportId, status: "CLEANED" }],
-        workers: [{ workerId }],
+        workers: [{ workerId }, { workerId: "primary-worker" }],
       } as never);
       prismaMock.cleanupSchedule.update.mockResolvedValueOnce({ id: scheduleId, status: "COMPLETED" } as never);
       prismaMock.notification.create.mockResolvedValueOnce(reporterNotification as never);
       prismaMock.notification.create.mockResolvedValueOnce({ userId: workerId } as never);
+      prismaMock.notification.create.mockResolvedValueOnce({ userId: "primary-worker" } as never);
 
       await request(app)
         .put(`/api/v1/reports/${reportId}/status`)
@@ -511,6 +513,12 @@ describe("Activity Log Feature", () => {
       expect(prismaMock.cleanupSchedule.update).toHaveBeenCalledWith(expect.objectContaining({
         where: expect.objectContaining({ id: scheduleId }),
         data: expect.objectContaining({ status: "COMPLETED", verifiedBy: { connect: { id: workerId } } }),
+      }));
+      expect(prismaMock.statusHistory.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ reportId, newStatus: "CLEANED", changedById: workerId }),
+      });
+      expect(prismaMock.notification.create).toHaveBeenNthCalledWith(3, expect.objectContaining({
+        data: expect.objectContaining({ userId: "primary-worker", type: "CLEANUP_SCHEDULE" }),
       }));
       expect(prismaMock.notification.create).toHaveBeenNthCalledWith(2, expect.objectContaining({
         data: expect.objectContaining({ userId: workerId, type: "CLEANUP_SCHEDULE" }),

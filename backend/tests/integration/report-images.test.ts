@@ -1,3 +1,4 @@
+import { assignedWorkerFilter } from "../../src/services/report-assignment";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prismaMock } from "../../src/__mocks__/prisma";
 import { CloudinaryService } from "../../src/services/cloudinary.service";
@@ -30,6 +31,39 @@ beforeEach(() => {
 });
 
 describe("report photos", () => {
+  it("checks the current crew twice and credits the actual uploader of team proof", async () => {
+    const teammate = { id: "second", role: "FIELD_WORKER", firstName: "Ana", lastName: "Santos" };
+    prismaMock.reportImage.count.mockResolvedValue(0);
+    prismaMock.reportImage.create.mockResolvedValue({ id: "team-proof" } as never);
+    await ReportImageService.addImagesToReport("report", [file], teammate, "CLEANUP");
+
+    const where = expect.objectContaining({ id: "report", ...assignedWorkerFilter(teammate.id) });
+    expect(prismaMock.report.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where }));
+    expect(prismaMock.report.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where }));
+    expect(prismaMock.activityLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        action: "CLEANUP_PHOTO_UPLOADED", userId: teammate.id, userName: "Ana Santos",
+        entityId: "report", metadata: { imageIds: ["team-proof"] },
+      }),
+    });
+  });
+
+  it("discards proof if the worker was removed while the file was uploading", async () => {
+    prismaMock.reportImage.count.mockResolvedValue(0);
+    prismaMock.report.findFirst.mockResolvedValueOnce(null);
+    await expect(ReportImageService.addImagesToReport("report", [file], worker, "CLEANUP"))
+      .rejects.toThrow("Insufficient permissions.");
+    expect(CloudinaryService.deleteImage).toHaveBeenCalledWith("photo");
+    expect(prismaMock.reportImage.create).not.toHaveBeenCalled();
+    expect(prismaMock.activityLog.create).not.toHaveBeenCalled();
+  });
+
+  it("prevents a citizen from providing cleanup proof on their own report", async () => {
+    await expect(ReportImageService.addImagesToReport("report", [file], { id: "citizen", role: "CITIZEN" }, "CLEANUP"))
+      .rejects.toThrow("Insufficient permissions.");
+    expect(CloudinaryService.uploadImage).not.toHaveBeenCalled();
+  });
+
   it("returns the already stored cleanup photo on retry even when the task is full", async () => {
     prismaMock.reportImage.findUnique.mockResolvedValue({ id: "saved" } as never);
 
@@ -92,7 +126,7 @@ describe("report photos", () => {
 describe("removing cleanup photos", () => {
   it("removes only cleanup photos from the assigned task and records the removal for retries", async () => {
     prismaMock.report.findFirst.mockResolvedValue({ status: "IN_PROGRESS" } as never);
-    prismaMock.reportImage.findFirst.mockResolvedValue({ publicId: "cloud-photo" } as never);
+    prismaMock.reportImage.findFirst.mockResolvedValue({ publicId: "cloud-photo", uploadedById: worker.id } as never);
 
     await ReportImageService.removeCleanupPhoto("report", "photo", worker);
 
@@ -100,19 +134,26 @@ describe("removing cleanup photos", () => {
     expect(prismaMock.report.findFirst).toHaveBeenCalledWith({
       where: {
         id: "report", isDeleted: false, isSpam: false,
-        OR: [{ assignedToId: worker.id }, { assignedWorkers: { some: { workerId: worker.id } } }],
+        ...assignedWorkerFilter(worker.id),
       },
       select: { status: true },
     });
     expect(prismaMock.reportImage.findFirst).toHaveBeenCalledWith({
       where: { id: "photo", reportId: "report", type: "CLEANUP" },
-      select: { publicId: true },
+      select: { publicId: true, uploadedById: true },
     });
     expect(prismaMock.removedCleanupPhoto.create).toHaveBeenCalledWith({
       data: { id: "photo", reportId: "report" },
     });
     expect(prismaMock.reportImage.delete).toHaveBeenCalledWith({ where: { id: "photo" } });
     expect(CloudinaryService.deleteImage).toHaveBeenCalledWith("cloud-photo");
+  });
+
+  it.each([null, "teammate"])("protects proof with owner %s from removal by another worker", async (uploadedById) => {
+    prismaMock.reportImage.findFirst.mockResolvedValue({ publicId: "proof", uploadedById } as never);
+    await expect(ReportImageService.removeCleanupPhoto("report", "photo", worker)).rejects.toThrow("Insufficient permissions.");
+    expect(prismaMock.reportImage.delete).not.toHaveBeenCalled();
+    expect(prismaMock.removedCleanupPhoto.create).not.toHaveBeenCalled();
   });
 
   it("rejects removal after completion, for an unassigned worker, or for a photo outside cleanup proof", async () => {

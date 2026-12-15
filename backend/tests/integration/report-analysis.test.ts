@@ -13,7 +13,15 @@ vi.mock("../../src/utils/geo-cache", () => ({
 }));
 
 afterEach(() => vi.unstubAllGlobals());
-beforeEach(() => { config.USE_GEMINI = false; });
+beforeEach(() => {
+  config.USE_GEMINI = false;
+  prismaMock.$transaction.mockImplementation(async (fn) => {
+    if (typeof fn !== "function") throw new Error("Expected transaction");
+    return fn(prismaMock);
+  });
+  prismaMock.report.findFirst.mockResolvedValue({ id: "report-1", status: "PENDING" } as never);
+  prismaMock.report.update.mockResolvedValue({ id: "report-1" } as never);
+});
 
 describe("background report analysis", () => {
   it("uses the Gradio protocol and stores the YOLO result", async () => {
@@ -21,7 +29,6 @@ describe("background report analysis", () => {
       id: "report-1", images: [{ imageUrl: "https://example.com/image.png" }],
       analyzedAt: null, severity: null, reporterId: null,
     } as never);
-    prismaMock.$transaction.mockResolvedValue([{ id: "report-1" }] as never);
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response("image", { headers: { "content-type": "image/png" } }))
       .mockResolvedValueOnce(Response.json({ event_id: "event-1" }))
@@ -50,7 +57,6 @@ describe("background report analysis", () => {
       id: "report-1", images: [{ imageUrl: "https://example.com/image.png" }],
       analyzedAt: null, severity: null, reporterId: null,
     } as never);
-    prismaMock.$transaction.mockResolvedValue([{ id: "report-1" }] as never);
     vi.stubGlobal("fetch", vi.fn()
       .mockResolvedValueOnce(new Response("image", { headers: { "content-type": "image/png" } }))
       .mockResolvedValueOnce(Response.json({ event_id: "event-1" }))
@@ -70,7 +76,6 @@ describe("background report analysis", () => {
       id: "report-1", images: [{ imageUrl: "https://example.com/image.png" }],
       analyzedAt: null, severity: null, reporterId: null,
     } as never);
-    prismaMock.$transaction.mockResolvedValue([{ id: "report-1" }] as never);
     vi.stubGlobal("fetch", vi.fn()
       .mockResolvedValueOnce(new Response("image", { headers: { "content-type": "image/png" } }))
       .mockResolvedValueOnce(Response.json({ event_id: "event-1" }))
@@ -119,7 +124,6 @@ describe("background report analysis", () => {
       id: "report-1", images: [{ imageUrl: "https://example.com/image.png" }],
       latitude: 1, longitude: 2, analyzedAt: null, severity: null, reporterId: null,
     } as never);
-    prismaMock.$transaction.mockResolvedValue([{ id: "report-1" }] as never);
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response("image", { headers: { "content-type": "image/png" } }))
       .mockResolvedValueOnce(Response.json({

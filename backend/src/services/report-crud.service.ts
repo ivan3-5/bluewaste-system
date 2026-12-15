@@ -1,4 +1,5 @@
 import prisma from "../config/database";
+import { assignedWorkerFilter } from "./report-assignment";
 import { ImageType, ReportStatus, WasteCategory, Prisma, Role, NotificationType, Severity, AnalysisStatus } from "@prisma/client";
 import { getPaginationParams, buildPaginatedResponse } from "../utils/pagination";
 import { NotificationService } from "./notification.service";
@@ -9,8 +10,34 @@ import { ReportSpamService } from "./report-spam.service";
 import { ReportDedupService } from "./report-dedup.service";
 import { ReportingZoneService, OUTSIDE_ZONE_MESSAGE } from "./reportingZone.service";
 import { ScheduleService } from "./schedule.service";
-import { CLEANED_TASK_LOCKED, CLEANUP_PROOF_REQUIRED, CLEANUP_TASK_NOT_IN_PROGRESS, REPORT_SCHEDULE_REQUIRED } from "../utils/http";
+import { CLEANED_TASK_LOCKED, CLEANUP_PROOF_REQUIRED, CLEANUP_TASK_NOT_IN_PROGRESS, REPORT_SCHEDULE_REQUIRED, SCHEDULE_CREW_REQUIRED } from "../utils/http";
 import { ActivityLogService, formatActorName } from "./activity-log.service";
+
+const crewDetails = {
+  include: { worker: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } } },
+  orderBy: { assignedAt: "asc" },
+} as const;
+
+function scheduleCrew(reportId: string, workers: Prisma.CleanupScheduleWorkerGetPayload<typeof crewDetails>[]) {
+  return workers.map(({ id, assignedAt, workerId, worker }) => ({ id, assignedAt, workerId, worker, reportId }));
+}
+
+async function lockIncidentReports(tx: Prisma.TransactionClient, reportId: string) {
+  await tx.$queryRaw`
+    SELECT id FROM "Report" WHERE id = ${reportId} OR (
+      "incidentId" = (SELECT "incidentId" FROM "Report" WHERE id = ${reportId})
+      AND "cleanupScheduleId" IS NULL AND status IN ('PENDING', 'VERIFIED')
+    ) ORDER BY id FOR UPDATE
+  `;
+}
+
+const participantDetails = { include: crewDetails.include };
+
+function recordedCrew(members: Prisma.CleanupParticipantGetPayload<typeof participantDetails>[]) {
+  return members.map(({ reportId, workerId, worker, recordedAt }) => ({
+    id: `${reportId}-${workerId}`, reportId, workerId, worker, assignedAt: recordedAt,
+  }));
+}
 
 type Viewer = {
   id: string;
@@ -19,15 +46,6 @@ type Viewer = {
   lastName?: string;
   email?: string;
 };
-
-function assignedWorkerFilter(workerId: string): Pick<Prisma.ReportWhereInput, "OR"> {
-  return {
-    OR: [
-      { assignedToId: workerId },
-      { assignedWorkers: { some: { workerId } } },
-    ],
-  };
-}
 
 export function sanitizeReportForPrivacy<T extends Record<string, any>>(
   report: T,
@@ -215,20 +233,10 @@ export class ReportCrudService {
       // ── Same-waste incident deduplication ─────────────────────────────────
       // Only run for genuine waste reports (not spam / no_waste)
       if (!isSpam) {
-        try {
-          await ReportDedupService.assignOrCreateIncident(
-            tx,
-            created.id,
-            data.latitude,
-            data.longitude,
-            data.category as WasteCategory,
-            resolvedSeverity ?? null,
-            data.address,
-          );
-        } catch (dedupError) {
-          // Dedup failure must never abort the main report creation
-          console.warn("[dedup] Failed to assign incident for report", created.id, dedupError);
-        }
+        created.incidentId = await ReportDedupService.assignOrCreateIncident(
+          tx, created.id, data.latitude, data.longitude, category as WasteCategory,
+          resolvedSeverity ?? null, resolvedAddress ?? undefined,
+        );
       }
 
       return created;
@@ -291,6 +299,7 @@ export class ReportCrudService {
 
     if (viewer.role === Role.FIELD_WORKER) {
       Object.assign(where, assignedWorkerFilter(viewer.id));
+      where.isSpam = false;
     } else if (viewer.role === Role.CITIZEN) {
       where.reporterId = viewer.id;
     }
@@ -316,20 +325,9 @@ export class ReportCrudService {
             phone: true,
           },
         },
-        assignedWorkers: {
-          include: {
-            worker: {
-              select: {
-                id: true,
-                firstName: true,
-                lastName: true,
-                email: true,
-                phone: true,
-              },
-            },
-          },
-          orderBy: { assignedAt: "asc" },
-        },
+        assignedWorkers: crewDetails,
+        cleanupParticipants: participantDetails,
+        cleanupSchedule: { select: { workers: crewDetails } },
         images: { orderBy: { createdAt: "asc" } },
         statusHistory: {
           include: {
@@ -356,7 +354,16 @@ export class ReportCrudService {
       throw new Error("Report not found");
     }
 
-    return sanitizeReportForPrivacy(report, viewer?.id);
+    const { cleanupSchedule, cleanupParticipants, ...details } = report;
+    if (viewer.role !== Role.CITIZEN && cleanupParticipants?.length) {
+      return sanitizeReportForPrivacy({ ...details, assignedWorkers: recordedCrew(cleanupParticipants) }, viewer.id);
+    }
+    return sanitizeReportForPrivacy({
+      ...details,
+      assignedWorkers: cleanupSchedule && viewer.role !== Role.CITIZEN
+        ? scheduleCrew(report.id, cleanupSchedule.workers)
+        : report.assignedWorkers,
+    }, viewer.id);
   }
 
   static async updateStatus(
@@ -366,14 +373,24 @@ export class ReportCrudService {
     notes?: string,
     changedByRole?: string,
   ) {
-    const changedById = typeof actor === "string" ? actor : actor.id;
-    const actorViewer: Viewer = typeof actor === "string"
-      ? { id: actor, role: changedByRole ?? "SYSTEM" }
-      : actor;
-    const effectiveRole = changedByRole ?? actorViewer.role;
+    const actorViewer: Viewer = typeof actor === "string" ? { id: actor, role: changedByRole ?? "" } : actor;
+    const { id: changedById, role: effectiveRole } = actorViewer;
+    if (effectiveRole !== Role.FIELD_WORKER && effectiveRole !== Role.LGU_ADMIN) {
+      throw new Error("Insufficient permissions.");
+    }
 
-    const { report, updatedReport, reporterNotification } = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "Report" WHERE id = ${reportId} FOR UPDATE`;
+    const { report, updatedReport, notifications } = await prisma.$transaction(async (tx) => {
+      // Match the schedule editor's lock order. Concurrent teammates serialize
+      // before checking task state or deciding that a schedule is complete.
+      await tx.$queryRaw`
+        SELECT s.id FROM "CleanupSchedule" s JOIN "Report" r ON r."cleanupScheduleId" = s.id
+        WHERE r.id = ${reportId} FOR UPDATE OF s
+      `;
+      if (effectiveRole === Role.LGU_ADMIN && status === ReportStatus.VERIFIED) {
+        await lockIncidentReports(tx, reportId);
+      } else {
+        await tx.$queryRaw`SELECT id FROM "Report" WHERE id = ${reportId} FOR UPDATE`;
+      }
       const report = await tx.report.findFirst({
         where: {
           id: reportId,
@@ -385,34 +402,35 @@ export class ReportCrudService {
       if (!report) throw new Error("Report not found");
 
       if (effectiveRole === Role.FIELD_WORKER) {
-        if (report.assignedToId !== changedById && !await tx.reportWorker.findUnique({
-          where: { reportId_workerId: { reportId, workerId: changedById } },
-          select: { id: true },
-        })) throw new Error("Insufficient permissions.");
-
         if (report.status === ReportStatus.CLEANED) {
           if (status !== ReportStatus.CLEANED) throw new Error(CLEANED_TASK_LOCKED);
-          return { report, updatedReport: null, reporterNotification: null };
+          return { report, updatedReport: null, notifications: [] };
         }
-        if (status === ReportStatus.CLEANED) {
+        if (status === ReportStatus.IN_PROGRESS) {
+          if (report.status === status) return { report, updatedReport: null, notifications: [] };
+          if (report.status !== "CLEANUP_SCHEDULED" || !report.cleanupScheduleId) {
+            throw new Error(REPORT_SCHEDULE_REQUIRED);
+          }
+        } else if (status === ReportStatus.CLEANED) {
           if (report.status !== ReportStatus.IN_PROGRESS) throw new Error(CLEANUP_TASK_NOT_IN_PROGRESS);
           const proof = await tx.reportImage.findFirst({
             where: { reportId, type: ImageType.CLEANUP },
             select: { id: true },
           });
           if (!proof) throw new Error(CLEANUP_PROOF_REQUIRED);
+        } else {
+          throw new Error("Insufficient permissions.");
         }
       }
 
-      if (status === ReportStatus.CLEANUP_SCHEDULED) {
-        if (report.status === status && report.cleanupScheduleId) {
-          return { report, updatedReport: null, reporterNotification: null };
+      if (effectiveRole === Role.LGU_ADMIN) {
+        if (report.status === "CLEANED") throw new Error(CLEANED_TASK_LOCKED);
+        if (status === "CLEANUP_SCHEDULED") throw new Error(REPORT_SCHEDULE_REQUIRED);
+        const review = report.status === "PENDING" && (status === "VERIFIED" || status === "REJECTED");
+        const repair = report.status === "CLEANUP_SCHEDULED" && status === "VERIFIED";
+        if (report.cleanupScheduleId || (!review && !repair)) {
+          throw new Error("This report has changed. Refresh and try again.");
         }
-        throw new Error(REPORT_SCHEDULE_REQUIRED);
-      }
-      if (status === ReportStatus.VERIFIED &&
-          report.status === ReportStatus.CLEANUP_SCHEDULED && report.cleanupScheduleId) {
-        throw new Error("This report has changed. Refresh and try again.");
       }
 
       const action = status === ReportStatus.VERIFIED
@@ -457,6 +475,21 @@ export class ReportCrudService {
         },
         tx,
       );
+      const notifications: Awaited<ReturnType<typeof NotificationService.createEntry>>[] = [];
+      if (report.incidentId) {
+        if (report.status === "PENDING" && status === "VERIFIED") {
+          const siblings = await ReportDedupService.propagateStatusToSiblings(
+            tx, report.incidentId, reportId, changedById,
+          );
+          for (const sibling of siblings) {
+            if (sibling.reporterId) notifications.push(await NotificationService.createEntry({
+              userId: sibling.reporterId, reportId: sibling.id, type: NotificationType.STATUS_CHANGE,
+              title: "Report Status Updated", message: `Your report "${sibling.title}" has been verified.`,
+            }, tx));
+          }
+        }
+        await ReportDedupService.syncIncidentStatus(report.incidentId, tx);
+      }
       const reporterNotification = report.reporterId
         ? await NotificationService.createEntry(
             {
@@ -470,14 +503,16 @@ export class ReportCrudService {
           )
         : null;
 
-      return { report, updatedReport, reporterNotification };
+      if (reporterNotification) notifications.push(reporterNotification);
+      if (report.cleanupScheduleId) {
+        await ScheduleService.syncScheduleStatus(report.cleanupScheduleId, changedById, undefined, tx, notifications);
+      }
+      return { report, updatedReport, notifications };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
     if (!updatedReport) return { report: sanitizeReportForPrivacy(report), changed: false };
 
-    if (reporterNotification) {
-      NotificationService.publish(reporterNotification);
-    }
+    for (const notification of notifications) NotificationService.publish(notification);
 
     if (status === ReportStatus.CLEANED) {
       const locationInfo = report.address ? ` (${report.address})` : "";
@@ -489,76 +524,6 @@ export class ReportCrudService {
       ).catch((error) => {
         console.warn("Failed to notify administrators of report completion:", reportId, error);
       });
-    }
-
-    // ── Sync parent WasteIncident status ─────────────────────────────────────
-    let incidentId: string | null = null;
-    try {
-      const updatedReportFull = await prisma.report.findUnique({
-        where: { id: reportId },
-        select: { incidentId: true, cleanupScheduleId: true },
-      });
-      incidentId = updatedReportFull?.incidentId ?? null;
-      if (incidentId) {
-        await ReportDedupService.syncIncidentStatus(incidentId);
-      }
-    } catch (syncError) {
-      console.warn("[dedup] Failed to sync incident status for report", reportId, syncError);
-    }
-
-    // Recovering an unlinked report must leave existing cleanup work alone.
-    const restoredUnlinkedSchedule = status === ReportStatus.VERIFIED &&
-      report.status === ReportStatus.CLEANUP_SCHEDULED;
-    if (!restoredUnlinkedSchedule) {
-      try {
-        const { updatedCount } = await ReportDedupService.propagateStatusToSiblings(
-          reportId,
-          status,
-          changedById,
-        );
-        if (updatedCount > 0) {
-          console.log(`[dedup] Propagated status "${status}" to ${updatedCount} sibling report(s) in the same incident.`);
-        }
-      } catch (propagateError) {
-        console.warn("[dedup] Failed to propagate status to siblings for report", reportId, propagateError);
-      }
-    }
-
-    // ── Automatic Cleanup Schedule Status Synchronization ───────────────────
-    if (status === ReportStatus.CLEANED || status === ReportStatus.IN_PROGRESS) {
-      try {
-        const candidateReportIds = [reportId];
-        if (incidentId) {
-          const siblings = await prisma.report.findMany({
-            where: { incidentId, isDeleted: false },
-            select: { id: true },
-          });
-          candidateReportIds.push(...siblings.map((s) => s.id));
-        }
-
-        const affectedReports = await prisma.report.findMany({
-          where: {
-            id: { in: candidateReportIds },
-            cleanupScheduleId: { not: null },
-            isDeleted: false,
-          },
-          select: { cleanupScheduleId: true },
-        });
-
-        const distinctScheduleIds = Array.from(
-          new Set(
-            affectedReports
-              .map((r) => r.cleanupScheduleId)
-              .filter((id): id is string => Boolean(id)),
-          ),
-        );
-
-        for (const scheduleId of distinctScheduleIds) {
-          await ScheduleService.syncScheduleStatus(scheduleId, changedById);
-        }
-      } catch (schedSyncError) {
-        console.warn("Failed to sync cleanup schedule status:", schedSyncError);
-      }
     }
 
     // Clear geo responses after the incident and sibling statuses have synced.
@@ -591,10 +556,13 @@ export class ReportCrudService {
       typeof filters.isSpam === "string"
         ? filters.isSpam === "true"
         : undefined;
-    if (typeof isSpam === "boolean") {
-      where.isSpam = isSpam;
+    // Older restorations cleared isSpam but kept the SPAM grade. Keep
+    // those records reachable for review instead of losing them in both lists.
+    if (isSpam) {
+      where.AND = [{ OR: [{ isSpam: true }, { severity: "SPAM" }] }];
     } else {
       where.isSpam = false;
+      where.AND = [{ OR: [{ severity: null }, { severity: { not: "SPAM" } }] }];
     }
 
     if (filters.status) where.status = filters.status;
@@ -679,26 +647,15 @@ export class ReportCrudService {
               phone: true,
             },
           },
-          assignedWorkers: {
-            include: {
-              worker: {
-                select: {
-                  id: true,
-                  firstName: true,
-                  lastName: true,
-                  email: true,
-                  phone: true,
-                },
-              },
-            },
-            orderBy: { assignedAt: "asc" },
-          },
+          assignedWorkers: crewDetails,
+          cleanupParticipants: participantDetails,
           cleanupSchedule: {
             select: {
               id: true,
               title: true,
               status: true,
               scheduledAt: true,
+              workers: crewDetails,
             },
           },
           images: { take: 1 },
@@ -711,7 +668,18 @@ export class ReportCrudService {
       prisma.report.count({ where }),
     ]);
 
-    const sanitizedReports = reports.map((r) => sanitizeReportForPrivacy(r));
+    const sanitizedReports = reports.map(({ cleanupParticipants, ...report }) => {
+      if (cleanupParticipants?.length) {
+        return sanitizeReportForPrivacy({ ...report, assignedWorkers: recordedCrew(cleanupParticipants) });
+      }
+      if (!report.cleanupSchedule) return sanitizeReportForPrivacy(report);
+      const { workers, ...cleanupSchedule } = report.cleanupSchedule;
+      return sanitizeReportForPrivacy({
+        ...report,
+        cleanupSchedule,
+        assignedWorkers: scheduleCrew(report.id, workers),
+      });
+    });
     return buildPaginatedResponse(sanitizedReports, total, pagination);
   }
 
@@ -750,7 +718,8 @@ export class ReportCrudService {
       })
       : [];
 
-    const validWorkerIds = validWorkers.map((w) => w.id);
+    if (validWorkers.length !== workerIds.length) throw new Error("One or more worker IDs are invalid");
+    const validWorkerIds = workerIds;
 
     if (validWorkerIds.length === 0) {
       throw new Error("At least one worker must be selected");
@@ -763,9 +732,18 @@ export class ReportCrudService {
     });
     const existingWorkerIds = new Set(existingAssignments.map((a) => a.workerId));
 
-    const primaryWorkerId = validWorkerIds.length > 0 ? validWorkerIds[0] : null;
+    const primaryWorkerId = validWorkerIds[0];
 
     await prisma.$transaction(async (tx) => {
+      await lockIncidentReports(tx, reportId);
+      const current = await tx.report.findFirst({
+        where: { id: reportId, isDeleted: false, isSpam: false },
+        select: { cleanupScheduleId: true, incidentId: true, status: true },
+      });
+      if (!current) throw new Error("Report not found");
+      if (current.cleanupScheduleId) throw new Error(SCHEDULE_CREW_REQUIRED);
+      if (current.status !== "VERIFIED") throw new Error("This report has changed. Refresh and try again.");
+
       // Clear existing worker assignments for this report
       await tx.reportWorker.deleteMany({
         where: { reportId },
@@ -786,6 +764,9 @@ export class ReportCrudService {
         where: { id: reportId },
         data: { assignedToId: primaryWorkerId },
       });
+      if (current.incidentId) {
+        await ReportDedupService.propagateWorkersToSiblings(tx, current.incidentId, reportId, validWorkerIds);
+      }
     });
 
     const updatedReport = await prisma.report.findUnique({
@@ -837,21 +818,6 @@ export class ReportCrudService {
         type: NotificationType.ASSIGNMENT,
         reportId,
       });
-    }
-
-    // ── Propagate worker assignment to all sibling reports in the same incident
-    // When an admin assigns workers to one grouped report, all siblings follow.
-    try {
-      const { updatedCount } = await ReportDedupService.propagateWorkersToSiblings(
-        reportId,
-        validWorkerIds,
-        primaryWorkerId,
-      );
-      if (updatedCount > 0) {
-        console.log(`[dedup] Propagated ${validWorkerIds.length} worker(s) to ${updatedCount} sibling report(s) in the same incident.`);
-      }
-    } catch (propagateError) {
-      console.warn("[dedup] Failed to propagate workers to siblings for report", reportId, propagateError);
     }
 
     return sanitizeReportForPrivacy(updatedReport!);
@@ -952,12 +918,15 @@ export class ReportCrudService {
   }
 
   static async softDelete(reportId: string) {
-    const report = await prisma.report.findUnique({ where: { id: reportId } });
-    if (!report) throw new Error("Report not found");
-
-    const deletedReport = await prisma.report.update({
-      where: { id: reportId },
-      data: { isDeleted: true },
+    const deletedReport = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Report" WHERE id = ${reportId} FOR UPDATE`;
+      const report = await tx.report.findUnique({ where: { id: reportId } });
+      if (!report) throw new Error("Report not found");
+      if (report.status === "CLEANED") throw new Error(CLEANED_TASK_LOCKED);
+      if (report.cleanupScheduleId) throw new Error("This report has changed. Refresh and try again.");
+      const deleted = await tx.report.update({ where: { id: reportId }, data: { isDeleted: true } });
+      if (report.incidentId) await ReportDedupService.syncIncidentStatus(report.incidentId, tx);
+      return deleted;
     });
 
     await GeoCache.invalidateAll();

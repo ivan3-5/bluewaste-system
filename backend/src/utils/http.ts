@@ -2,8 +2,9 @@ import { Response } from "express";
 import { logger } from "./logger";
 
 export const CLEANUP_PROOF_REQUIRED = "Upload at least one cleanup proof photo before marking this task as cleaned.";
-export const CLEANED_TASK_LOCKED = "A cleaned task cannot be reopened by a field worker.";
+export const CLEANED_TASK_LOCKED = "Completed cleanup records are locked.";
 export const CLEANUP_TASK_NOT_IN_PROGRESS = "This task is no longer in progress.";
+export const SCHEDULE_CREW_REQUIRED = "Edit the cleanup schedule to change workers for this report.";
 export const REPORT_SCHEDULE_REQUIRED = "Use Schedule Cleanup to create and link a cleanup schedule.";
 
 export function sendError(
@@ -59,6 +60,7 @@ export function handleControllerError(
   if (message === CLEANUP_PROOF_REQUIRED) return sendError(res, 409, message, "CLEANUP_PROOF_REQUIRED");
   if (message === CLEANED_TASK_LOCKED) return sendError(res, 409, message, "CLEANED_TASK_LOCKED");
   if (message === CLEANUP_TASK_NOT_IN_PROGRESS) return sendError(res, 409, message, "CLEANUP_TASK_NOT_IN_PROGRESS");
+  if (message === SCHEDULE_CREW_REQUIRED) return sendError(res, 409, message, "SCHEDULE_CREW_REQUIRED");
   if (message === REPORT_SCHEDULE_REQUIRED) return sendError(res, 409, message, "REPORT_SCHEDULE_REQUIRED");
   if (message === "Email already registered" || message === "Email already in use") {
     return sendError(res, 409, message, "EMAIL_TAKEN");

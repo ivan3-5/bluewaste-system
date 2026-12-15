@@ -1,8 +1,6 @@
 import prisma from "../config/database";
 import { WasteCategory, ReportStatus, Severity, Prisma } from "@prisma/client";
 import { env } from "../config/env";
-import { GeoCache } from "../utils/geo-cache";
-import { ScheduleService } from "./schedule.service";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -16,20 +14,14 @@ export const DEDUP_DISTANCE_THRESHOLD_METERS: number = env.DEDUP_DISTANCE_METERS
 export const DEDUP_MAX_THRESHOLD_METERS = Math.max(50, env.DEDUP_DISTANCE_METERS);
 
 /**
- * Bounding-box expansion in degrees added on top of the threshold
- * for the initial coarse DB filter (before precise Haversine check).
- *
- * 0.001° ≈ 110 m at the equator — safely covers the 50 m max radius.
+ * Conservative lower bound for latitude degrees in the bounding box.
  */
-const BBOX_DEGREES = 0.001;
+const METERS_PER_DEGREE = 110_000;
 const SEVERITY_ORDER: Severity[] = ["SPAM", "LOW", "MODERATE", "HIGH", "CRITICAL"];
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
-type PrismaTx = Omit<
-  typeof prisma,
-  "$connect" | "$disconnect" | "$on" | "$transaction" | "$use" | "$extends"
->;
+type PrismaTx = Prisma.TransactionClient;
 
 interface IncidentCandidate {
   id: string;
@@ -100,7 +92,9 @@ export class ReportDedupService {
       DEDUP_MAX_THRESHOLD_METERS,
     );
 
-    const client = (tx ?? prisma) as typeof prisma;
+    const client = tx ?? prisma;
+    const latDelta = effectiveThreshold / METERS_PER_DEGREE;
+    const lonDelta = latDelta / Math.max(0.001, Math.cos(lat * Math.PI / 180));
 
     // 1. Coarse bounding-box filter (fast DB index scan)
     const candidates = await client.wasteIncident.findMany({
@@ -108,12 +102,12 @@ export class ReportDedupService {
         category,
         isResolved: false,
         latitude: {
-          gte: lat - BBOX_DEGREES,
-          lte: lat + BBOX_DEGREES,
+          gte: lat - latDelta,
+          lte: lat + latDelta,
         },
         longitude: {
-          gte: lon - BBOX_DEGREES,
-          lte: lon + BBOX_DEGREES,
+          gte: lon - lonDelta,
+          lte: lon + lonDelta,
         },
       },
       select: {
@@ -177,74 +171,12 @@ export class ReportDedupService {
       return this._createNewIncident(tx, lat, lon, category, severity, address, reportId);
     }
 
+    // Serialize the lookup and insert for this category, including restorations.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(18412, hashtext(${category}::text))`;
     const nearby = await this.findNearbyIncident(lat, lon, category, undefined, tx);
-
     if (nearby) {
-      // ── Merge: link report to existing incident ──────────────────────────
-
-      // 1. Update incident contributor count (and optionally escalate severity)
-      await (tx as typeof prisma).wasteIncident.update({
-        where: { id: nearby.id },
-        data: { contributorCount: { increment: 1 } },
-      });
-      if (severity && severity !== "SPAM") {
-        await tx.wasteIncident.updateMany({
-          where: {
-            id: nearby.id,
-            OR: [
-              { severity: null },
-              { severity: { in: SEVERITY_ORDER.slice(0, SEVERITY_ORDER.indexOf(severity)) } },
-            ],
-          },
-          data: { severity },
-        });
-      }
-
-      // 2. Find the primary (oldest) report of this incident to copy
-      //    its assigned workers to the newly grouped report.
-      const primaryReport = await (tx as typeof prisma).report.findFirst({
-        where: { incidentId: nearby.id, isDeleted: false },
-        select: {
-          status: true,
-          assignedToId: true,
-          assignedWorkers: {
-            select: { workerId: true },
-          },
-        },
-        orderBy: { createdAt: "asc" },
-      });
-
-      // 3. Build the update payload for the new report
-      const inheritedWorkerIds =
-        primaryReport?.assignedWorkers?.map((w) => w.workerId) ?? [];
-
-      const reportUpdateData: Record<string, unknown> = {
-        incidentId: nearby.id,
-        // The new report keeps its default PENDING status so it goes through
-        // verification itself, even if the incident is already IN_PROGRESS.
-        // Inherit the primary assigned worker (legacy single-worker FK)
-        ...(primaryReport?.assignedToId && {
-          assignedToId: primaryReport.assignedToId,
-        }),
-      };
-
-      await (tx as typeof prisma).report.update({
-        where: { id: reportId },
-        data: reportUpdateData,
-      });
-
-      // 4. Copy all ReportWorker assignments to the new report
-      if (inheritedWorkerIds.length > 0) {
-        // Use createMany with skipDuplicates for safety
-        await (tx as typeof prisma).reportWorker.createMany({
-          data: inheritedWorkerIds.map((workerId) => ({
-            reportId,
-            workerId,
-          })),
-          skipDuplicates: true,
-        });
-      }
-
+      await tx.report.update({ where: { id: reportId }, data: { incidentId: nearby.id } });
+      await this.syncIncidentStatus(nearby.id, tx);
       return nearby.id;
     }
 
@@ -263,7 +195,7 @@ export class ReportDedupService {
     address: string | undefined,
     reportId: string,
   ): Promise<string> {
-    const incident = await (tx as typeof prisma).wasteIncident.create({
+    const incident = await tx.wasteIncident.create({
       data: {
         category,
         latitude: lat,
@@ -276,12 +208,8 @@ export class ReportDedupService {
       },
     });
 
-    if (!incident) {
-      return "";
-    }
-
     // Link the report to the newly created incident
-    await (tx as typeof prisma).report.update({
+    await tx.report.update({
       where: { id: reportId },
       data: { incidentId: incident.id },
     });
@@ -289,221 +217,78 @@ export class ReportDedupService {
     return incident.id;
   }
 
-  // ── Status propagation ───────────────────────────────────────────────────────
-
-  /**
-   * Called whenever a `Report.status` changes (e.g. from `ReportCrudService.updateStatus()`).
-   * Updates `WasteIncident.isResolved` and `WasteIncident.status` to reflect the
-   * aggregate state of all linked reports.
-   *
-   * Incident is marked resolved only when ALL linked reports are CLEANED or REJECTED.
-   */
-  static async syncIncidentStatus(
-    incidentId: string,
-    tx?: PrismaTx,
-  ): Promise<void> {
-    const client = (tx ?? prisma) as typeof prisma;
-
-    const reports = await client.report.findMany({
-      where: { incidentId, isDeleted: false },
-      select: { status: true },
+  // Synchronize after the report writes. The parent lock ensures the next
+  // aggregate reads the last committed result of a concurrent worker.
+  static async syncIncidentStatus(incidentId: string, tx: PrismaTx) {
+    await tx.$queryRaw`SELECT id FROM "WasteIncident" WHERE id = ${incidentId} FOR UPDATE`;
+    const reports = await tx.report.findMany({
+      where: { incidentId, isDeleted: false, isSpam: false },
+      select: { status: true, severity: true },
     });
-
-    if (reports.length === 0) return;
-
-    const allResolved = reports.every(
-      (r) =>
-        r.status === ReportStatus.CLEANED || r.status === ReportStatus.REJECTED,
-    );
-
-    // Pick the "best active status" to surface on the incident
-    const statusPriority: Record<ReportStatus, number> = {
-      IN_PROGRESS: 5,
-      CLEANUP_SCHEDULED: 4,
-      VERIFIED: 3,
-      PENDING: 2,
-      REJECTED: 1,
-      CLEANED: 0,
-    };
-
-    const activeStatus = reports.reduce<ReportStatus>(
-      (best, r) =>
-        statusPriority[r.status] > statusPriority[best] ? r.status : best,
-      reports[0].status,
-    );
-
-    await client.wasteIncident.update({
+    const priority: ReportStatus[] = ["IN_PROGRESS", "CLEANUP_SCHEDULED", "VERIFIED", "PENDING", "CLEANED", "REJECTED"];
+    const status = priority.find((value) => reports.some((r) => r.status === value)) ?? "REJECTED";
+    const severity = [...SEVERITY_ORDER].reverse().find((value) =>
+      value !== "SPAM" && reports.some((r) => r.severity === value));
+    await tx.wasteIncident.update({
       where: { id: incidentId },
       data: {
-        isResolved: allResolved,
-        status: activeStatus,
+        contributorCount: reports.length,
+        isResolved: status === "CLEANED" || status === "REJECTED",
+        status,
+        severity: severity ?? null,
       },
     });
   }
 
-  // ── Bidirectional propagation ─────────────────────────────────────────────
+  static async syncForReports(tx: PrismaTx, ids: string[]) {
+    if (!ids.length) return;
+    const incidents = await tx.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT "incidentId" AS id FROM "Report"
+      WHERE id IN (${Prisma.join(ids)}) AND "incidentId" IS NOT NULL ORDER BY id
+    `;
+    for (const { id } of incidents) await this.syncIncidentStatus(id, tx);
+  }
 
-  /**
-   * When a report's status is changed by an admin, propagate that same status
-   * to ALL sibling reports in the same WasteIncident (except the one just changed).
-   *
-   * Also records a StatusHistory entry for each sibling so the audit trail is clean.
-   *
-   * @param changedReportId  The report whose status was just updated
-   * @param newStatus        The new status to propagate
-   * @param changedById      Admin/worker who made the change
-   */
+  // Only an admin's verification is shared by pending, standalone reports.
+  // Rejection, work in progress and proof of completion belong to one report.
   static async propagateStatusToSiblings(
-    changedReportId: string,
-    newStatus: ReportStatus,
-    changedById: string,
-  ): Promise<{ updatedCount: number }> {
-    // Find the incidentId of the changed report
-    const changedReport = await prisma.report.findUnique({
-      where: { id: changedReportId },
-      select: { incidentId: true, status: true },
-    });
-
-    if (!changedReport?.incidentId) {
-      return { updatedCount: 0 }; // Not part of any incident — nothing to do
-    }
-
-    const incidentId = changedReport.incidentId;
-
-    // Find all other active sibling reports in the same incident
-    const siblings = await prisma.report.findMany({
+    tx: PrismaTx, incidentId: string, reportId: string, changedById: string,
+  ) {
+    const updated = await tx.report.updateManyAndReturn({
       where: {
-        incidentId,
-        id: { not: changedReportId }, // exclude the one that was just changed
-        isDeleted: false,
-        isSpam: false,
+        incidentId, id: { not: reportId }, cleanupScheduleId: null,
+        isDeleted: false, isSpam: false, status: "PENDING",
       },
-      select: { id: true, status: true, reporterId: true, title: true },
+      data: { status: "VERIFIED" },
+      select: { id: true, reporterId: true, title: true },
     });
-
-    if (siblings.length === 0) {
-      return { updatedCount: 0 };
+    if (updated.length) {
+      await tx.statusHistory.createMany({
+        data: updated.map(({ id }) => ({
+          reportId: id, previousStatus: "PENDING", newStatus: "VERIFIED",
+          changedById, notes: `Verified with incident report ${reportId}`,
+        })),
+      });
     }
-
-    const siblingIds = siblings.map((s) => s.id);
-
-    // Use sequential awaits instead of nested $transaction to avoid
-    // Neon connection-pool serialization issues with interactive transactions
-    // 1. Bulk-update status on all sibling reports
-    await prisma.report.updateMany({
-      where: { id: { in: siblingIds } },
-      data: { status: newStatus },
-    });
-
-    // 2. Create StatusHistory for each sibling (audit trail)
-    await prisma.statusHistory.createMany({
-      data: siblings.map((s) => ({
-        reportId: s.id,
-        previousStatus: s.status,
-        newStatus,
-        changedById,
-        notes: `[Auto-sync] Status propagated from grouped incident (same waste location)`,
-      })),
-    });
-
-    // 3. Sync the WasteIncident aggregate status
-    await this.syncIncidentStatus(incidentId);
-
-    // 4. If status changed to CLEANED, sync any affected CleanupSchedules
-    if (newStatus === ReportStatus.CLEANED) {
-      try {
-        const affectedReports = await prisma.report.findMany({
-          where: {
-            id: { in: [changedReportId, ...siblingIds] },
-            cleanupScheduleId: { not: null },
-            isDeleted: false,
-          },
-          select: { cleanupScheduleId: true },
-        });
-
-        const distinctScheduleIds = Array.from(
-          new Set(
-            affectedReports
-              .map((r) => r.cleanupScheduleId)
-              .filter((id): id is string => Boolean(id)),
-          ),
-        );
-
-        for (const scheduleId of distinctScheduleIds) {
-          await ScheduleService.syncScheduleStatus(scheduleId, changedById);
-        }
-      } catch (schedSyncError) {
-        console.warn("[dedup] Failed to sync cleanup schedules after propagation:", schedSyncError);
-      }
-    }
-
-    await GeoCache.invalidateAll();
-
-    return { updatedCount: siblings.length };
+    return updated;
   }
 
-  /**
-   * When workers are assigned to a report, propagate the same worker assignment
-   * to ALL sibling reports in the same WasteIncident.
-   *
-   * @param changedReportId  The report that just had workers assigned
-   * @param workerIds        The new set of worker IDs (replaces existing)
-   * @param primaryWorkerId  The primary worker ID for the legacy FK
-   */
   static async propagateWorkersToSiblings(
-    changedReportId: string,
-    workerIds: string[],
-    primaryWorkerId: string | null,
-  ): Promise<{ updatedCount: number }> {
-    // Find the incidentId
-    const changedReport = await prisma.report.findUnique({
-      where: { id: changedReportId },
-      select: { incidentId: true },
-    });
-
-    if (!changedReport?.incidentId) {
-      return { updatedCount: 0 };
-    }
-
-    const incidentId = changedReport.incidentId;
-
-    // Find all other active sibling reports
-    const siblings = await prisma.report.findMany({
+    tx: PrismaTx, incidentId: string, changedReportId: string, workerIds: string[],
+  ) {
+    const siblings = await tx.report.updateManyAndReturn({
       where: {
-        incidentId,
-        id: { not: changedReportId },
-        isDeleted: false,
-        isSpam: false,
+        incidentId, id: { not: changedReportId }, isDeleted: false, isSpam: false,
+        cleanupScheduleId: null, status: "VERIFIED",
       },
+      data: { assignedToId: workerIds[0] },
       select: { id: true },
     });
-
-    if (siblings.length === 0) {
-      return { updatedCount: 0 };
-    }
-
+    if (!siblings.length) return;
     const siblingIds = siblings.map((s) => s.id);
-
-    // Sequential awaits — avoids nested interactive transaction issues on Neon pooled connections
-    // 1. Clear old worker assignments for all siblings
-    await prisma.reportWorker.deleteMany({
-      where: { reportId: { in: siblingIds } },
+    await tx.reportWorker.deleteMany({ where: { reportId: { in: siblingIds } } });
+    await tx.reportWorker.createMany({
+      data: siblingIds.flatMap((reportId) => workerIds.map((workerId) => ({ reportId, workerId }))),
     });
-
-    // 2. Copy the new worker assignments to every sibling
-    if (workerIds.length > 0) {
-      const rows = siblingIds.flatMap((reportId) =>
-        workerIds.map((workerId) => ({ reportId, workerId })),
-      );
-      await prisma.reportWorker.createMany({ data: rows, skipDuplicates: true });
-    }
-
-    // 3. Update legacy single-worker FK on all siblings
-    await prisma.report.updateMany({
-      where: { id: { in: siblingIds } },
-      data: { assignedToId: primaryWorkerId },
-    });
-
-    return { updatedCount: siblings.length };
   }
 }

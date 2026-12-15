@@ -64,24 +64,13 @@ export default function FieldWorkerDashboard() {
       const res = await api.get("/schedules/my-schedules?limit=50");
       return (res.data.data as CleanupSchedule[]) || [];
     },
-    staleTime: 30000,
+    refetchInterval: 30_000,
   });
 
-  const allReports = useMemo(() => {
-    const list = allData?.data ? [...allData.data] : [];
-    const idSet = new Set(list.map((r) => r.id));
-    mySchedules.forEach((s) => {
-      (s.reports || []).forEach((r) => {
-        if (!idSet.has(r.id)) {
-          idSet.add(r.id);
-          list.push(r);
-        }
-      });
-    });
-    return list;
-  }, [allData?.data, mySchedules]);
-
-  const totalAssigned = Math.max(allData?.pagination?.total || 0, allReports.length);
+  // The assignment API covers scheduled and standalone work. A cached
+  // schedule must not put a reassigned task back into the worker's totals.
+  const allReports = useMemo(() => allData?.data ?? [], [allData?.data]);
+  const totalAssigned = allData?.pagination?.total ?? allReports.length;
   const inProgressCount = inProgressData?.pagination?.total || 0;
   const completedCount = allReports.filter(
     (r) => r.status === "CLEANED",

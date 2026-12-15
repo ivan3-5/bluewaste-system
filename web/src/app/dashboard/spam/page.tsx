@@ -2,7 +2,8 @@
 
 import { useMemo, useState } from "react";
 import Image from "next/image";
-import { useReports, useDeleteSpamReport } from "@/hooks/useReports";
+import { getApiErrorMessage } from "@/lib/apiError";
+import { useReports, useDeleteSpamReport, useRestoreSpamReport } from "@/hooks/useReports";
 import { Button } from "@/components/ui/button";
 import { WASTE_CATEGORY_LABELS } from "@/types";
 import { cn, formatDateTime } from "@/lib/utils";
@@ -45,11 +46,24 @@ export default function SpamReportsPage() {
   });
 
   const deleteSpam = useDeleteSpamReport();
+  const restoreSpam = useRestoreSpamReport();
+  const [notice, setNotice] = useState("");
+
+  async function handleAction(id: string, action: "restore" | "delete") {
+    setNotice("");
+    try {
+      await (action === "restore" ? restoreSpam : deleteSpam).mutateAsync(id);
+      if (data?.data.length === 1 && page > 1) setPage(page - 1);
+      setNotice(action === "restore" ? "Report restored to Report Management." : "Report removed.");
+    } catch (error) {
+      setNotice(getApiErrorMessage(error, "Could not update this report. Please try again."));
+    }
+  }
 
   const reports = useMemo(() => data?.data || [], [data?.data]);
   const pagination = data?.pagination;
 
-  const pendingAction = deleteSpam.isPending;
+  const pendingAction = deleteSpam.isPending || restoreSpam.isPending;
 
   const records = useMemo(
     () =>
@@ -72,8 +86,7 @@ export default function SpamReportsPage() {
       <PageHeader
         description={
           <>
-            Reports flagged as having no waste detected;
-            excluded from the main reports list.
+            Review reports flagged as spam. Restore a report to return it to Report Management.
             {pagination && (
               <>
                 {" "}
@@ -84,6 +97,7 @@ export default function SpamReportsPage() {
         }
       />
 
+      {notice && <p role="status" className="text-sm font-medium">{notice}</p>}
       <div className="overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
         <div className="overflow-x-auto overflow-y-auto max-h-[calc(100dvh-280px)] min-h-[320px] scroll-smooth">
           <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800">
@@ -161,14 +175,21 @@ export default function SpamReportsPage() {
                           ? formatDateTime(report.autoDeleteAt.toISOString())
                           : "-"}
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="whitespace-nowrap px-4 py-3">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="mr-2 rounded-lg font-semibold"
+                          disabled={pendingAction}
+                          onClick={() => void handleAction(report.id, "restore")}
+                        >
+                          Restore
+                        </Button>
                         <Button
                           size="sm"
                           className="rounded-lg bg-red-600 font-semibold text-white hover:bg-red-700"
                           disabled={pendingAction}
-                          onClick={async () => {
-                            await deleteSpam.mutateAsync(report.id);
-                          }}
+                          onClick={() => void handleAction(report.id, "delete")}
                         >
                           Delete Now
                         </Button>

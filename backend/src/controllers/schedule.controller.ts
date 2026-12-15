@@ -68,7 +68,10 @@ export class ScheduleController {
 
   static async findById(req: AuthRequest, res: Response) {
     try {
-      const schedule = await ScheduleService.findById(req.params.id);
+      const schedule = await ScheduleService.findById(
+        req.params.id,
+        req.user!.role === "FIELD_WORKER" ? req.user!.id : undefined,
+      );
       res.json(schedule);
     } catch (error) {
       handleControllerError(res, error, "Failed to fetch schedule", "SCHEDULE_FETCH_FAILED");
@@ -133,18 +136,18 @@ export class ScheduleController {
 
   static async delete(req: AuthRequest, res: Response) {
     try {
-      await ScheduleService.delete(req.params.id);
+      const result = await ScheduleService.delete(req.params.id, req.user!.id);
       await ActivityLogService.log({
         userId: req.user?.id,
         userName: formatActorName(req.user),
         userRole: req.user?.role,
-        action: "SCHEDULE_DELETED",
+        action: "SCHEDULE_ARCHIVED",
         category: "SCHEDULE",
-        description: `Deleted cleanup schedule (${req.params.id})`,
+        description: `Archived cleanup schedule (${req.params.id})`,
         entityType: "CleanupSchedule",
         entityId: req.params.id,
       });
-      res.json({ message: "Schedule deleted successfully" });
+      res.json(result);
     } catch (error) {
       handleControllerError(
         res,
@@ -199,7 +202,10 @@ export class ScheduleController {
 
   static async getConsolidatedReport(req: AuthRequest, res: Response) {
     try {
-      const report = await ScheduleService.getConsolidatedReport(req.params.id);
+      const report = await ScheduleService.getConsolidatedReport(
+        req.params.id,
+        req.user!.role === "FIELD_WORKER" ? req.user!.id : undefined,
+      );
       res.json(report);
     } catch (error) {
       handleControllerError(

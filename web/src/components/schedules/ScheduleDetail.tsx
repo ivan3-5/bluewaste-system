@@ -467,6 +467,7 @@ export function ScheduleDetail({
               <div className="flex items-center gap-2">
                 <Button
                   variant="outline"
+                  disabled={effectiveStatus === "COMPLETED" || effectiveStatus === "CANCELLED"}
                   onClick={() => onEdit(schedule)}
                   className="rounded-xl border-gray-200 dark:border-slate-700 dark:text-slate-200 h-10 px-4 text-xs font-bold gap-1.5 hover:bg-white dark:hover:bg-slate-800"
                 >
@@ -476,7 +477,7 @@ export function ScheduleDetail({
                   onClick={() => setShowDeleteConfirm(true)}
                   className="bg-red-600 hover:bg-red-700 text-white rounded-xl h-10 px-4 text-xs font-bold gap-1.5 shadow-sm shadow-red-500/20"
                 >
-                  <Trash2 className="w-3.5 h-3.5" /> Delete
+                  <Trash2 className="w-3.5 h-3.5" /> Archive
                 </Button>
               </div>
             )}
@@ -574,15 +575,15 @@ export function ScheduleDetail({
             </div>
             <div>
               <DialogTitle className="text-lg font-bold text-gray-900 dark:text-slate-100">
-                Delete Cleanup Schedule?
+                Archive Cleanup Schedule?
               </DialogTitle>
               <p className="text-xs text-gray-500 dark:text-slate-400 mt-1">
-                Are you sure you want to remove{" "}
+                Are you sure you want to archive{" "}
                 <span className="font-semibold text-gray-800 dark:text-slate-200">
                   &quot;{schedule.title}&quot;
                 </span>
-                ? This action cannot be undone and will unassign workers and
-                linked reports.
+                ? Unfinished reports return to the verified pool. Completed locations,
+                photos and crew history stay on record.
               </p>
             </div>
 
@@ -602,7 +603,7 @@ export function ScheduleDetail({
                 disabled={isDeleting}
                 className="bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs h-9 px-5 font-bold shadow-sm shadow-red-500/20"
               >
-                {isDeleting ? "Deleting..." : "Yes, Delete Schedule"}
+                {isDeleting ? "Archiving..." : "Yes, Archive Schedule"}
               </Button>
             </div>
           </div>

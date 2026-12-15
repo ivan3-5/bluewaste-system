@@ -1856,9 +1856,9 @@ export function ScheduleForm({
                       className={`flex h-11 w-full rounded-xl border px-3 py-2 text-sm font-bold transition-colors focus:outline-none focus:ring-2 focus:ring-offset-1 ${SCHEDULE_STATUS_SELECT_STYLES[formData.status]
                         }`}
                     >
-                      <option value="UPCOMING" className="dark:bg-slate-900 dark:text-slate-100">Upcoming (Scheduled)</option>
-                      <option value="ONGOING" className="dark:bg-slate-900 dark:text-slate-100">Ongoing (In Progress)</option>
-                      <option value="COMPLETED" className="dark:bg-slate-900 dark:text-slate-100">Completed (Verified)</option>
+                      <option disabled={initialData?.status !== "UPCOMING"} value="UPCOMING" className="dark:bg-slate-900 dark:text-slate-100">Upcoming (Scheduled)</option>
+                      <option disabled={initialData?.status !== "ONGOING"} value="ONGOING" className="dark:bg-slate-900 dark:text-slate-100">Ongoing (In Progress)</option>
+                      <option disabled={initialData?.status !== "COMPLETED"} value="COMPLETED" className="dark:bg-slate-900 dark:text-slate-100">Completed (Verified)</option>
                       <option value="CANCELLED" className="dark:bg-slate-900 dark:text-slate-100">Cancelled (Deferred)</option>
                     </select>
                   </div>

@@ -15,6 +15,23 @@ export function formatScheduleDateTime(value: string | Date): string {
     : "";
 }
 
+export function formatPanaboDate(value: string | Date | null | undefined): string {
+  return value ? formatScheduleDateTime(value).slice(0, 10) : "";
+}
+
+const longDate = new Intl.DateTimeFormat("en-US", {
+  timeZone: "Asia/Manila",
+  month: "long",
+  day: "numeric",
+  year: "numeric",
+});
+
+export function formatLongDate(value: string | Date | null | undefined): string {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? longDate.format(date) : "";
+}
+
 export function parseScheduleDateTime(value: string): Date {
   return new Date(`${value}:00+08:00`);
 }

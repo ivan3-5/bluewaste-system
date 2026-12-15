@@ -1,3 +1,4 @@
+import { ReportDedupService } from "./report-dedup.service";
 import prisma from "../config/database";
 import { WasteCategory, AnalysisStatus } from "@prisma/client";
 import { NotificationService } from "./notification.service";
@@ -153,6 +154,7 @@ export class ReportAnalysisService {
     });
 
     if (!report) throw new Error("Report not found");
+    if (report.spamRestoredAt || report.isDeleted || (report.status && report.status !== "PENDING")) return report;
 
     // If report has already been analyzed (e.g., analyzed on client during submission), skip redundant re-analysis
     if (report.analyzedAt != null && (report.severity != null || report.analysisWasteCount != null)) {
@@ -187,43 +189,45 @@ export class ReportAnalysisService {
 
     const now = new Date();
 
-    const updated = await prisma
-      .$transaction([
-        prisma.report.update({
-          where: { id: reportId },
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Report" WHERE id = ${reportId} FOR UPDATE`;
+      const current = await tx.report.findFirst({
+        where: { id: reportId, status: "PENDING", isDeleted: false, spamRestoredAt: null, updatedAt: report.updatedAt },
+      });
+      if (!current) return null;
+      const saved = await tx.report.update({
+        where: { id: reportId },
+        data: {
+          category: newCategory,
+          isSpam: shouldMarkSpam,
+          spamMarkedAt: shouldMarkSpam ? now : null,
+          spamReason,
+          analysisStatus:
+            analysis.status === "DIRTY"
+              ? ("DIRTY" as AnalysisStatus)
+              : ("CLEAN" as AnalysisStatus),
+          analysisWasteCount: analysis.wasteCount ?? null,
+          analysisConfidence: null,
+          analyzedAt: now,
+          severity: resolvedSeverity,
+          aiCategories: labels.filter((l: string) => l !== "with_waste" && l !== "no_waste"),
+          aiReason: formatWasteAnalysis(resolvedSeverity),
+          aiModel: analysis.model,
+        },
+      });
+      if (current.reporterId) {
+        await tx.statusHistory.create({
           data: {
-            category: newCategory,
-            isSpam: shouldMarkSpam,
-            spamMarkedAt: shouldMarkSpam ? now : null,
-            spamReason,
-            analysisStatus:
-              analysis.status === "DIRTY"
-                ? ("DIRTY" as AnalysisStatus)
-                : ("CLEAN" as AnalysisStatus),
-            analysisWasteCount: analysis.wasteCount ?? null,
-            analysisConfidence: null,
-            analyzedAt: now,
-            severity: resolvedSeverity,
-            aiCategories: labels.filter((l: string) => l !== "with_waste" && l !== "no_waste"),
-            aiReason: formatWasteAnalysis(resolvedSeverity),
-            aiModel: analysis.model,
+            reportId, previousStatus: current.status, newStatus: current.status,
+            changedById: current.reporterId,
+            notes: shouldMarkSpam ? "Auto analysis marked as spam" : formatWasteAnalysis(resolvedSeverity),
           },
-        }),
-        ...(report.reporterId
-          ? [
-              prisma.statusHistory.create({
-                data: {
-                  reportId,
-                  previousStatus: report.status,
-                  newStatus: report.status,
-                  changedById: report.reporterId,
-                  notes: shouldMarkSpam ? "Auto analysis: marked as spam" : formatWasteAnalysis(resolvedSeverity),
-                },
-              }),
-            ]
-          : []),
-      ])
-      .then((r) => r[0]);
+        });
+      }
+      if (current.incidentId) await ReportDedupService.syncIncidentStatus(current.incidentId, tx);
+      return saved;
+    });
+    if (!updated) return report;
 
     // Notify reporter about auto analysis result
     if (report.reporterId) {

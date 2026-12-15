@@ -321,12 +321,16 @@ class OfflineService {
   Future<OfflineReportPayload?> submitCleanup(
     String reportId, {
     required bool hasUploadedProof,
+    bool markCleaned = true,
   }) async {
     if (!_editingCleanupTasks.add(reportId)) {
       throw ApiException("Cleanup photos are being updated. Please try again.");
     }
     try {
       final entry = await _cleanupEntry(reportId);
+      if (!markCleaned && (entry == null || !entry.isCleanupDraft || entry.imagePaths.isEmpty)) {
+        throw ApiException("Select cleanup proof photos before uploading.");
+      }
       if (entry != null && !entry.isCleanupDraft && !entry.completesCleanup) {
         throw ApiException("Sync the saved cleanup photos before completing this task.");
       }
@@ -341,7 +345,7 @@ class OfflineService {
           photoType: "CLEANUP",
         );
       } else if (entry.isCleanupDraft) {
-        await _save(entry.copyWith(data: {"completeCleanup": true}));
+        await _save(entry.copyWith(data: {"completeCleanup": markCleaned}));
       }
       await syncOfflineReports();
       return await _cleanupEntry(reportId);

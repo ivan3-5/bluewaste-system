@@ -114,6 +114,7 @@ export interface WasteReport {
 }
 
 export interface ReportImage {
+  uploadedById?: string | null;
   id: string;
   imageUrl: string;
   publicId: string;

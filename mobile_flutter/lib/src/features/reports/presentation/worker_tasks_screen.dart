@@ -11,6 +11,7 @@ import "../../../core/network/api_exception.dart";
 import "../../../core/theme/app_colors.dart";
 import "../../../core/theme/app_spacing.dart";
 import "../../../core/ui/app_components.dart";
+import "../../auth/presentation/auth_controller.dart";
 import "../data/report_service.dart";
 import "../data/offline_service.dart";
 import "../../schedules/presentation/schedule_providers.dart";
@@ -231,23 +232,30 @@ class _WorkerTasksScreenState extends ConsumerState<WorkerTasksScreen>
     );
 
     if (confirmed != true || !mounted) return;
+    await _submitCleanup(task, markCleaned: true);
+  }
 
+  Future<void> _submitCleanup(ReportRecord task, {required bool markCleaned}) async {
+    if (_editingTaskIds.contains(task.id)) return;
     setState(() => _editingTaskIds.add(task.id));
     try {
       final pending = await ref.read(offlineServiceProvider).submitCleanup(
         task.id,
         hasUploadedProof: task.images.any((image) => image.type == "CLEANUP"),
+        markCleaned: markCleaned,
       );
       if (!mounted) return;
       if (pending == null) {
-        _showSnack("Task marked as cleaned.");
+        _showSnack(markCleaned ? "Task marked as cleaned." : "Proof uploaded for the team.");
         ref.invalidate(mySchedulesProvider);
         ref.invalidate(scheduleDetailProvider);
         await _refreshAll();
       } else if (pending.failed) {
-        _showSnack(pending.lastError ?? "Could not complete cleanup. Tap Retry to try again.", error: true);
+        _showSnack(pending.lastError ?? "Could not save cleanup. Tap Retry to try again.", error: true);
       } else {
-        _showSnack("Cleanup saved. Your photos and completion will sync when the server is reachable.");
+        _showSnack(markCleaned
+            ? "Cleanup saved. Your photos and completion will sync when the server is reachable."
+            : "Photos saved. Proof will upload when the server is reachable.");
       }
     } catch (error) {
       if (mounted) _showSnack(error.toString(), error: true);
@@ -580,6 +588,7 @@ class _WorkerTasksScreenState extends ConsumerState<WorkerTasksScreen>
 
   @override
   Widget build(BuildContext context) {
+    final workerId = ref.watch(authControllerProvider).user?.id;
     ref.listen<int>(workerTasksRefreshProvider, (_, __) => _loadTasks());
     ref.listen<int>(reportsSyncedProvider, (_, __) {
       ref.invalidate(mySchedulesProvider);
@@ -681,6 +690,7 @@ class _WorkerTasksScreenState extends ConsumerState<WorkerTasksScreen>
 
                           return _WorkerTaskCard(
                             key: ValueKey(task.id),
+                            workerId: workerId,
                             task: task,
                             reportImages: reportImages,
                             cleanupImages: cleanupImages,
@@ -699,6 +709,9 @@ class _WorkerTasksScreenState extends ConsumerState<WorkerTasksScreen>
                             onStartCleanup: isBusy
                                 ? null
                                 : () => _startCleanup(task),
+                            onUploadProof: isBusy
+                                ? null
+                                : () => _submitCleanup(task, markCleaned: false),
                             onMarkCleaned: isBusy
                                 ? null
                                 : () => _confirmMarkCleaned(task),
@@ -916,6 +929,8 @@ class _WorkerTaskCard extends StatelessWidget {
     required this.onNavigate,
     required this.onPickPhotos,
     required this.onStartCleanup,
+    required this.onUploadProof,
+    required this.workerId,
     required this.onMarkCleaned,
     required this.onRemovePhoto,
     required this.onRemoveDraftPhoto,
@@ -932,6 +947,8 @@ class _WorkerTaskCard extends StatelessWidget {
   final VoidCallback onNavigate;
   final VoidCallback? onPickPhotos;
   final VoidCallback? onStartCleanup;
+  final String? workerId;
+  final VoidCallback? onUploadProof;
   final VoidCallback? onMarkCleaned;
   final ValueChanged<ReportImage>? onRemovePhoto;
   final ValueChanged<String>? onRemoveDraftPhoto;
@@ -994,8 +1011,7 @@ class _WorkerTaskCard extends StatelessWidget {
     final status = task.status;
     final isCleaned = status == "CLEANED";
     final isInProgress = status == "IN_PROGRESS";
-    final isPendingStart =
-        status == "VERIFIED" || status == "CLEANUP_SCHEDULED";
+    final isPendingStart = status == "CLEANUP_SCHEDULED";
     final cleanupCount = cleanupImages.length + draftPhotos.length;
     final hasNoCleanupPhotos = isInProgress && cleanupCount == 0 && !completionQueued;
     final hasCleanupPhotos = isInProgress && cleanupCount > 0;
@@ -1517,7 +1533,7 @@ class _WorkerTaskCard extends StatelessWidget {
                                       ? onRemoveDraftPhoto == null
                                           ? null
                                           : () => onRemoveDraftPhoto!(draftPath)
-                                      : onRemovePhoto == null
+                                      : onRemovePhoto == null || workerId == null || uploaded?.uploadedById != workerId
                                           ? null
                                           : () => onRemovePhoto!(uploaded!);
                                   final thumbnail = GestureDetector(
@@ -1608,8 +1624,13 @@ class _WorkerTaskCard extends StatelessWidget {
                     if (draftPhotos.isNotEmpty) ...[
                       const SizedBox(height: 6),
                       Text(
-                        "${draftPhotos.length} selected. Photos upload when you mark the task as cleaned.",
+                        "${draftPhotos.length} selected. Upload proof now or include it when you mark the task as cleaned.",
                         style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: onUploadProof,
+                        icon: const Icon(Icons.cloud_upload_outlined, size: 18),
+                        label: const Text("Upload Proof"),
                       ),
                     ],
                   ],
@@ -1618,7 +1639,9 @@ class _WorkerTaskCard extends StatelessWidget {
             ],
 
             // ── Action Buttons ──
-            if (isPendingStart) ...[
+            if (status == "VERIFIED") ...[
+              const Text("Waiting for a cleanup schedule before work can start."),
+            ] else if (isPendingStart) ...[
               Row(
                 children: [
                   Expanded(

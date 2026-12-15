@@ -20,6 +20,7 @@ import {
   formatLongDate,
   generateCleanupReportPdf,
   generateConsolidatedCleanupReportPdf,
+  getCleanupReportDate,
   SINGLE_CLEANUP_REPORT_PHOTOS_PER_GROUP,
   type CleanupReportData,
   type Signatory,
@@ -31,7 +32,7 @@ import {
   WASTE_CATEGORY_LABELS,
 } from "@/types";
 import { cn } from "@/lib/utils";
-import { formatScheduleDateTime } from "@/lib/schedule-date";
+import { formatPanaboDate } from "@/lib/schedule-date";
 import {
   Dialog,
   DialogContent,
@@ -43,14 +44,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-
-const toDateInput = (value: string | Date | null | undefined) => {
-  if (!value) return "";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-};
 
 export const DEFAULT_PREPARED: Signatory[] = [
   { name: "RODULFO SARDA", position: "Labor General Foreman" },
@@ -179,9 +172,10 @@ export function GenerateCleanupReportModal({
     staleTime: 5 * 60 * 1000,
   });
 
+  const reportDate = getCleanupReportDate(report?.reportedAt, consolidatedReport?.groupedReports);
   const [form, setForm] = useState({
     cudNumber: "",
-    reportDate: toDateInput(new Date()),
+    reportDate,
     forName: "ENGR. FELIX JONASES P. SENAJON, EnP., MEP-Envi.",
     forPosition: "CGDH, CENRO",
     dateConducted: "",
@@ -217,9 +211,7 @@ export function GenerateCleanupReportModal({
 
   const singleReportDetails = !isCombined && report ? {
     cudNumber: report.cleanupReportNumber ?? "",
-    dateConducted: report.cleanupReportCompletedAt
-      ? formatScheduleDateTime(report.cleanupReportCompletedAt).slice(0, 10)
-      : "",
+    dateConducted: formatPanaboDate(report.cleanupReportCompletedAt),
     activityType: report.cleanupScheduleTitle?.trim() || "Clean-up Drive",
     location: report.locationName,
     focalName:
@@ -229,7 +221,7 @@ export function GenerateCleanupReportModal({
       "",
   } : null;
   const missingCleanupRecord = Boolean(
-    singleReportDetails && (!singleReportDetails.cudNumber || !singleReportDetails.dateConducted),
+    singleReportDetails && (!singleReportDetails.cudNumber || !singleReportDetails.dateConducted || !reportDate),
   );
 
   // Populate from single report (only once per modal opening session)
@@ -243,7 +235,7 @@ export function GenerateCleanupReportModal({
 
     setForm({
       cudNumber: "",
-      reportDate: formatScheduleDateTime(new Date()).slice(0, 10),
+      reportDate,
       forName: "ENGR. FELIX JONASES P. SENAJON, EnP., MEP-Envi.",
       forPosition: "CGDH, CENRO",
       dateConducted: "",
@@ -269,13 +261,13 @@ export function GenerateCleanupReportModal({
     setSubmitSuccess(null);
     setGeneralError(null);
     setExportSuccess(null);
-  }, [open, isCombined, report, reportId]);
+  }, [open, isCombined, report, reportId, reportDate]);
 
   // Populate from consolidated report (only once per modal opening session)
   useEffect(() => {
     if (!open || !isCombined || !consolidatedReport || !scheduleId) return;
 
-    const currentKey = `schedule-${scheduleId}`;
+    const currentKey = `schedule-${scheduleId}-${reportId ?? "all"}`;
     if (initializedKeyRef.current === currentKey) return;
     initializedKeyRef.current = currentKey;
 
@@ -297,10 +289,10 @@ export function GenerateCleanupReportModal({
 
     setForm({
       cudNumber: "",
-      reportDate: toDateInput(new Date()),
+      reportDate,
       forName: "ENGR. FELIX JONASES P. SENAJON, EnP., MEP-Envi.",
       forPosition: "CGDH, CENRO",
-      dateConducted: toDateInput(
+      dateConducted: formatPanaboDate(
         consolidatedReport.completionInfo?.verifiedAt || consolidatedReport.scheduledAt,
       ),
       activityType: "Coastal Clean-up",
@@ -332,7 +324,7 @@ export function GenerateCleanupReportModal({
     setSubmitSuccess(null);
     setGeneralError(null);
     setExportSuccess(null);
-  }, [open, isCombined, consolidatedReport, scheduleId]);
+  }, [open, isCombined, consolidatedReport, scheduleId, reportId, reportDate]);
 
   // Reset state on modal close
   useEffect(() => {
@@ -507,15 +499,9 @@ export function GenerateCleanupReportModal({
 
     setIsExporting(true);
     try {
-      const reportDate = singleReportDetails
-        ? formatScheduleDateTime(new Date()).slice(0, 10)
-        : form.reportDate;
-      if (singleReportDetails) setForm((prev) => ({ ...prev, reportDate }));
-
       const reportData: CleanupReportData = {
         ...form,
         ...singleReportDetails,
-        reportDate,
         male: maleNum,
         female: femaleNum,
         preparedBy,
@@ -679,7 +665,7 @@ export function GenerateCleanupReportModal({
                 <dl className="grid gap-x-5 gap-y-3 sm:grid-cols-2">
                   {[
                     ["CUD number", singleReportDetails.cudNumber || "Pending review"],
-                    ["Report date", formatLongDate(form.reportDate)],
+                    ["Report date", formatLongDate(form.reportDate) || "Missing report date"],
                     ["Date conducted", formatLongDate(singleReportDetails.dateConducted) || "Missing cleanup date"],
                     ["Type of activity", singleReportDetails.activityType],
                     ["Location of the activity", singleReportDetails.location],
@@ -1012,10 +998,12 @@ export function GenerateReportButton({
 
 export function CombinedReportButton({
   scheduleId,
+  report,
   variant = "detail",
   className,
 }: {
   scheduleId: string;
+  report: AdminReport;
   variant?: "table" | "detail";
   className?: string;
 }) {
@@ -1041,6 +1029,7 @@ export function CombinedReportButton({
           open={open}
           onOpenChange={setOpen}
           scheduleId={scheduleId}
+          report={report}
         />
       )}
     </>

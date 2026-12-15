@@ -55,10 +55,12 @@ class ReportImage {
     required this.id,
     required this.imageUrl,
     required this.type,
+    this.uploadedById,
   });
 
   final String id;
   final String imageUrl;
+  final String? uploadedById;
   final String type;
 
   factory ReportImage.fromJson(Map<String, dynamic> json) {
@@ -66,6 +68,7 @@ class ReportImage {
       id: (json["id"] ?? "").toString(),
       imageUrl: (json["imageUrl"] ?? "").toString(),
       type: (json["type"] ?? "REPORT").toString(),
+      uploadedById: json["uploadedById"]?.toString(),
     );
   }
 }
@@ -152,7 +155,7 @@ class ReportRecord {
     "aiReason": aiReason,
     "images": [
       for (final image in images)
-        {"id": image.id, "imageUrl": image.imageUrl, "type": image.type},
+        {"id": image.id, "imageUrl": image.imageUrl, "type": image.type, "uploadedById": image.uploadedById},
     ],
   };
 

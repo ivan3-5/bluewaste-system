@@ -5,7 +5,7 @@ The **Activity Log** provides an immutable, server-side audit trail of significa
 ## Architecture Overview
 
 ### 1. Database Model (`ActivityLog`)
-Defined in `backend/prisma/schema.prisma` (and mirrored in `web/prisma/schema.prisma`):
+Defined in `backend/prisma/schema.prisma`:
 - **Actor fields**: `userId` (nullable FK to `User` with `onDelete: SetNull`), `userName` (snapshot of actor name), `userRole` (`LGU_ADMIN`, `FIELD_WORKER`, `CITIZEN`, `ANONYMOUS`, `SYSTEM`).
 - **Action fields**: `action` (specific event identifier, e.g. `USER_LOGIN`, `REPORT_VERIFIED`), `category` (`ActivityCategory` enum: `AUTH`, `USER`, `REPORT`, `SCHEDULE`, `ZONE`, `SYSTEM`), `description` (human-readable summary).
 - **Context fields**: `entityType`, `entityId`, `metadata` (JSON), `createdAt` (server-side UTC timestamp).

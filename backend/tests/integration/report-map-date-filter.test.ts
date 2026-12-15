@@ -85,8 +85,9 @@ describe("report map date filters", () => {
     await ReportCrudService.getAssignedReports("worker-1", { ...filters, limit: "100" });
     const where = {
       OR: [
-        { assignedToId: "worker-1" },
-        { assignedWorkers: { some: { workerId: "worker-1" } } },
+        { cleanupSchedule: { is: { status: { not: "CANCELLED" }, workers: { some: { workerId: "worker-1" } } } } },
+        { cleanupScheduleId: null, assignedToId: "worker-1" },
+        { cleanupScheduleId: null, assignedWorkers: { some: { workerId: "worker-1" } } },
       ],
       isDeleted: false,
       isSpam: false,

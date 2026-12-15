@@ -23,6 +23,8 @@ import {
   ReportImage,
 } from "@/types";
 import { formatDateTime } from "@/lib/utils";
+import { useAuth } from "@/providers/AuthProvider";
+import { isAxiosError } from "axios";
 import { getApiErrorMessage } from "@/lib/apiError";
 import { CLEANUP_PHOTO_ACCEPT, MAX_REPORT_PHOTOS, selectReportPhotos } from "@/lib/report-photos";
 import { ReportPhotoThumbnails } from "@/components/reports/ReportPhotoThumbnails";
@@ -57,7 +59,7 @@ const TaskRouteMap = dynamic(
 // Valid field-worker status transitions
 const STATUS_TRANSITIONS: Record<ReportStatus, ReportStatus[]> = {
   PENDING: [],
-  VERIFIED: ["IN_PROGRESS"],
+  VERIFIED: [],
   CLEANUP_SCHEDULED: ["IN_PROGRESS"],
   IN_PROGRESS: ["CLEANED"],
   CLEANED: [],
@@ -76,11 +78,13 @@ const STATUS_ACTION_LABELS: Record<string, { label: string; icon: "play" | "chec
 };
 
 export default function TaskDetailPage() {
+  const { user } = useAuth();
   const params = useParams();
   const router = useRouter();
   const id = params.id as string;
 
-  const { data: report, isLoading } = useReport(id);
+  const { data: report, isLoading, error } = useReport(id, { refetchInterval: 30_000 });
+  const lostAccess = isAxiosError(error) && (error.response?.status === 403 || error.response?.status === 404);
   const updateStatus = useUpdateReportStatus();
   const uploadImages = useUploadReportImages();
   const removeCleanupPhoto = useRemoveCleanupPhoto();
@@ -150,7 +154,7 @@ export default function TaskDetailPage() {
     }
   };
 
-  const handleTaskAction = async (newStatus: ReportStatus) => {
+  const handleTaskAction = async (newStatus: ReportStatus | "UPLOAD_PROOF") => {
     if (!report || isSubmitting) return;
 
     // Guard: Prevent marking as cleaned if there are no cleanup proof photos
@@ -173,13 +177,19 @@ export default function TaskDetailPage() {
     setPhotoError("");
 
     try {
-      if (newStatus === "CLEANED" && cleanupPhotos.length > 0) {
+      if ((newStatus === "CLEANED" || newStatus === "UPLOAD_PROOF") && cleanupPhotos.length > 0) {
         await uploadImages.mutateAsync({
           reportId: report.id,
           files: cleanupPhotos,
           type: "CLEANUP",
           onUploaded: () => setCleanupPhotos((current) => current.slice(1)),
         });
+      }
+
+      if (newStatus === "UPLOAD_PROOF") {
+        setActivePhotoTab("cleanup");
+        setSuccess("Proof uploaded for the team. The task remains in progress.");
+        return;
       }
 
       await updateStatus.mutateAsync({
@@ -225,7 +235,7 @@ export default function TaskDetailPage() {
     return <FieldWorkerTaskDetailSkeleton />;
   }
 
-  if (!report) {
+  if (!report || lostAccess) {
     return (
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-6 py-16 text-center shadow-sm">
         <p className="text-sm font-medium text-slate-500 dark:text-slate-400">Report not found</p>
@@ -242,7 +252,6 @@ export default function TaskDetailPage() {
   const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${report.latitude},${report.longitude}`;
   const isCleaned = report.status === "CLEANED";
   const isInProgress = report.status === "IN_PROGRESS";
-  const isScheduledOrVerified = report.status === "VERIFIED" || report.status === "CLEANUP_SCHEDULED";
 
   return (
     <div className="mx-auto max-w-7xl space-y-4 pb-8">
@@ -486,7 +495,7 @@ export default function TaskDetailPage() {
                             </span>
                           </div>
                         </button>
-                        {report.status === "IN_PROGRESS" && (
+                        {report.status === "IN_PROGRESS" && user?.id && img.uploadedById === user.id && (
                           <button
                             type="button"
                             aria-label={`Remove cleanup photo ${index + 1}`}
@@ -549,7 +558,7 @@ export default function TaskDetailPage() {
                 </div>
               )}
 
-              {/* Cleanup Photo Upload (Only when completing task to CLEANED) */}
+              {/* Shared proof for an in-progress cleanup */}
               {nextStatuses.includes("CLEANED") && (
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between">
@@ -572,7 +581,7 @@ export default function TaskDetailPage() {
                   </div>
 
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Selected photos upload when you choose Mark as Cleaned. JPG, PNG, WEBP or GIF · 4 MB each
+                    Upload proof now or include it when you choose Mark as Cleaned. JPG, PNG, WEBP or GIF · 4 MB each
                   </p>
                   {remainingPhotoSlots > 0 && (
                     <div className="flex flex-wrap gap-2">
@@ -587,6 +596,17 @@ export default function TaskDetailPage() {
                     </div>
                   )}
                   <ReportPhotoThumbnails files={cleanupPhotos} onRemove={isSubmitting ? undefined : removePhoto} />
+                  {cleanupPhotos.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isSubmitting || removeCleanupPhoto.isPending}
+                      onClick={() => void handleTaskAction("UPLOAD_PROOF")}
+                    >
+                      Upload Proof
+                    </Button>
+                  )}
                   {photoError && <p role="alert" className="text-xs text-red-700 dark:text-red-400">{photoError}</p>}
                 </div>
               )}
@@ -618,7 +638,7 @@ export default function TaskDetailPage() {
                 {nextStatuses.map((nextStatus) => {
                   const action = STATUS_ACTION_LABELS[nextStatus];
                   const isCleanAction = nextStatus === "CLEANED";
-                  const isActionDisabled = isSubmitting || (isCleanAction && !hasCleanupProof);
+                  const isActionDisabled = isSubmitting || removeCleanupPhoto.isPending || (isCleanAction && !hasCleanupProof);
 
                   return (
                     <div key={nextStatus} className="space-y-1.5">
@@ -674,6 +694,8 @@ export default function TaskDetailPage() {
                 </div>
               </div>
             </div>
+          ) : report.status === "VERIFIED" ? (
+            <p className="rounded-xl border p-4 text-sm">Waiting for a cleanup schedule before work can start.</p>
           ) : null}
 
           {/* ── Status History Audit Trail ── */}

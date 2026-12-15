@@ -13,7 +13,9 @@ describe("report scheduling actions", () => {
     expect(getManualReportStatuses("VERIFIED")).not.toContain("CLEANUP_SCHEDULED");
     expect(canScheduleReport({ status: "VERIFIED" })).toBe(true);
     expect(getManualReportStatuses("CLEANUP_SCHEDULED")).toEqual(["VERIFIED"]);
-    expect(getManualReportStatuses("CLEANUP_SCHEDULED", "schedule-id")).toEqual(["IN_PROGRESS"]);
+    expect(getManualReportStatuses("CLEANUP_SCHEDULED", "schedule-id")).toEqual([]);
+    expect(getManualReportStatuses("IN_PROGRESS")).toEqual([]);
+    expect(getManualReportStatuses("PENDING")).toEqual(["VERIFIED", "REJECTED"]);
     expect(canScheduleReport({ status: "VERIFIED", cleanupScheduleId: "schedule-id" })).toBe(false);
   });
 });

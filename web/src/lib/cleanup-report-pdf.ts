@@ -1,5 +1,7 @@
 import type { jsPDF } from "jspdf";
 import { ADMIN_REPORT_STATUS_LABELS } from "./admin-report";
+import { formatLongDate, formatPanaboDate } from "./schedule-date";
+export { formatLongDate } from "./schedule-date";
 import {
   SCHEDULE_STATUS_LABELS,
   WASTE_CATEGORY_LABELS,
@@ -44,18 +46,12 @@ const BODY_BOTTOM = 262;
 const NAVY: [number, number, number] = [31, 56, 100];
 const GRAY: [number, number, number] = [110, 110, 110];
 
-export function formatLongDate(value: string | Date | null | undefined) {
-  if (!value) return "";
-  const date =
-    typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
-      ? new Date(`${value}T00:00:00`)
-      : new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleDateString("en-US", {
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-  });
+export function getCleanupReportDate(
+  reportedAt?: string | Date,
+  groupedReports: readonly { createdAt: string }[] = [],
+): string {
+  // Schedule-only exports have no selected report. The API orders submissions oldest first.
+  return formatPanaboDate(reportedAt ?? groupedReports[0]?.createdAt);
 }
 
 async function loadImage(
@@ -563,7 +559,7 @@ export async function generateConsolidatedCleanupReportPdf(
 
   const effectiveData: CleanupReportData = data || {
     cudNumber: "",
-    reportDate: report.generatedAt || new Date().toISOString(),
+    reportDate: getCleanupReportDate(undefined, report.groupedReports),
     forName: "ENGR. FELIX JONASES P. SENAJON, EnP., MEP-Envi.",
     forPosition: "CGDH, CENRO",
     dateConducted: report.scheduledAt,

@@ -1,5 +1,6 @@
 import { citizenComment } from "@/lib/utils";
 import { getDashboardReportById } from "@/lib/dashboard-reports";
+import { formatLongDate } from "@/lib/schedule-date";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { CleanupPhotoCarousel } from "@/components/CleanupPhotoCarousel";
@@ -87,11 +88,7 @@ export default async function ReportDetailPage({ params }: PageProps) {
     }
   }
 
-  const formattedDate = new Date(report.reportedAt).toLocaleDateString("en-US", {
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-  });
+  const formattedDate = formatLongDate(report.reportedAt);
 
   const assignedWorkersText =
     report.assignedWorkerNames ||
@@ -193,6 +190,7 @@ export default async function ReportDetailPage({ params }: PageProps) {
               <CombinedReportButton
                 key={report.combinedCleanupScheduleId}
                 scheduleId={report.combinedCleanupScheduleId}
+                report={report}
               />
             )}
           </ReportDetailActionHub>

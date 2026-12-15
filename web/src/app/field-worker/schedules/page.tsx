@@ -16,9 +16,7 @@ import {
 export default function WorkerSchedulesPage() {
   const queryClient = useQueryClient();
   const [view, setView] = useState<"list" | "calendar">("list");
-  const [isDetailOpen, setIsDetailOpen] = useState(false);
-  const [selectedSchedule, setSelectedSchedule] =
-    useState<CleanupSchedule | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const { data: schedulesData, isLoading } = useQuery({
     queryKey: ["my-schedules"],
@@ -29,6 +27,8 @@ export default function WorkerSchedulesPage() {
     refetchInterval: 5000,
     refetchIntervalInBackground: true,
   });
+
+  const selectedSchedule = schedulesData?.find(({ id }) => id === selectedId);
 
   const updateStatusMutation = useMutation({
     mutationFn: async ({
@@ -44,6 +44,8 @@ export default function WorkerSchedulesPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["my-schedules"] });
+      queryClient.invalidateQueries({ queryKey: ["assigned-reports"] });
+      queryClient.invalidateQueries({ queryKey: ["report"] });
     },
   });
 
@@ -92,19 +94,13 @@ export default function WorkerSchedulesPage() {
           {view === "list" && (
             <ScheduleList
               schedules={schedulesData || []}
-              onRowClick={(schedule) => {
-                setSelectedSchedule(schedule);
-                setIsDetailOpen(true);
-              }}
+              onRowClick={(schedule) => setSelectedId(schedule.id)}
             />
           )}
           {view === "calendar" && (
             <ScheduleCalendar
               schedules={schedulesData || []}
-              onEventClick={(schedule) => {
-                setSelectedSchedule(schedule);
-                setIsDetailOpen(true);
-              }}
+              onEventClick={(schedule) => setSelectedId(schedule.id)}
             />
           )}
         </>
@@ -112,8 +108,8 @@ export default function WorkerSchedulesPage() {
 
       {selectedSchedule && (
         <ScheduleDetail
-          isOpen={isDetailOpen}
-          onClose={() => setIsDetailOpen(false)}
+          isOpen
+          onClose={() => setSelectedId(null)}
           schedule={selectedSchedule}
           onEdit={() => {}} // Workers can't edit
           onDelete={async () => {}} // Workers can't delete
