@@ -42,7 +42,6 @@ import {
   ChevronUp,
   User,
   Navigation,
-  ExternalLink,
   Play,
   Check,
   Sparkles,
@@ -249,7 +248,6 @@ export default function TaskDetailPage() {
     );
   }
 
-  const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${report.latitude},${report.longitude}`;
   const isCleaned = report.status === "CLEANED";
   const isInProgress = report.status === "IN_PROGRESS";
 
@@ -271,16 +269,6 @@ export default function TaskDetailPage() {
         </div>
 
         <div className="flex items-center gap-2">
-          <a
-            href={googleMapsUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 shadow-sm transition hover:border-blue-300 dark:hover:border-blue-600 hover:bg-blue-50/50 dark:hover:bg-blue-950/30 hover:text-blue-600 dark:hover:text-blue-400"
-          >
-            <ExternalLink className="h-3.5 w-3.5 text-blue-500" />
-            Open Google Maps
-          </a>
-
           {/* Quick Start Button in Top Bar if ready to start */}
           {nextStatuses.includes("IN_PROGRESS") && (
             <button
