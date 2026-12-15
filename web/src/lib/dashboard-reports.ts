@@ -1,3 +1,4 @@
+import { requireAdmin } from "./server-session";
 import prisma, { Prisma } from "@/lib/prisma";
 import {
   ADMIN_REPORT_STATUS_LABELS,
@@ -222,6 +223,7 @@ function reportCrewJoin() {
 }
 
 export async function getDashboardReports(limit: number, period?: DashboardPeriod) {
+  await requireAdmin();
   const reports = period
     ? await prisma.$queryRaw<DashboardReportRow[]>`
         SELECT
@@ -249,7 +251,7 @@ export async function getDashboardReports(limit: number, period?: DashboardPerio
           r."cleanupScheduleId",
           COALESCE(image."imageUrl", null) AS "imageUrl",
           COALESCE(images.images, '[]'::json) AS images,
-          r."reporterId",
+          CASE WHEN r."isAnonymous" THEN NULL ELSE r."reporterId" END AS "reporterId",
           CASE WHEN r."isAnonymous" THEN 'Anonymous Citizen' ELSE COALESCE(rep."firstName" || ' ' || rep."lastName", 'Anonymous Citizen') END AS "reporterName",
           CASE WHEN r."isAnonymous" THEN NULL ELSE rep.email END AS "reporterEmail",
           r."assignedToId",
@@ -326,7 +328,7 @@ export async function getDashboardReports(limit: number, period?: DashboardPerio
           r."cleanupScheduleId",
           COALESCE(image."imageUrl", null) AS "imageUrl",
           COALESCE(images.images, '[]'::json) AS images,
-          r."reporterId",
+          CASE WHEN r."isAnonymous" THEN NULL ELSE r."reporterId" END AS "reporterId",
           CASE WHEN r."isAnonymous" THEN 'Anonymous Citizen' ELSE COALESCE(rep."firstName" || ' ' || rep."lastName", 'Anonymous Citizen') END AS "reporterName",
           CASE WHEN r."isAnonymous" THEN NULL ELSE rep.email END AS "reporterEmail",
           r."assignedToId",
@@ -380,6 +382,7 @@ export async function getDashboardReports(limit: number, period?: DashboardPerio
 }
 
 export async function getDashboardReportById(id: string) {
+  await requireAdmin();
   const reports = await prisma.$queryRaw<
     (DashboardReportRow & { combinedCleanupScheduleId: string | null })[]
   >`
@@ -422,7 +425,7 @@ export async function getDashboardReportById(id: string) {
       END AS "combinedCleanupScheduleId",
       COALESCE(image."imageUrl", null) AS "imageUrl",
       COALESCE(images.images, '[]'::json) AS images,
-      r."reporterId",
+      CASE WHEN r."isAnonymous" THEN NULL ELSE r."reporterId" END AS "reporterId",
       CASE WHEN r."isAnonymous" THEN 'Anonymous Citizen' ELSE COALESCE(rep."firstName" || ' ' || rep."lastName", 'Anonymous Citizen') END AS "reporterName",
       CASE WHEN r."isAnonymous" THEN NULL ELSE rep.email END AS "reporterEmail",
       r."assignedToId",
@@ -478,6 +481,7 @@ export async function getDashboardReportById(id: string) {
 }
 
 export async function getDashboardStats(period?: DashboardPeriod) {
+  await requireAdmin();
   const rows = period
     ? await prisma.$queryRaw<DashboardStatsRow[]>`
         SELECT
@@ -513,6 +517,7 @@ export async function getDashboardStats(period?: DashboardPeriod) {
 }
 
 export async function getDashboardTrend(days = 30) {
+  await requireAdmin();
   const rows = await prisma.$queryRaw<DashboardTrendRow[]>`
     WITH day_series AS (
       SELECT generate_series(
@@ -548,6 +553,7 @@ export async function getDashboardTrend(days = 30) {
 export async function getDashboardMonthlyTrend(
   range: DashboardRange | "12months" | DashboardPeriod = "thisYear",
 ): Promise<MonthlyTrendPoint[]> {
+  await requireAdmin();
   const period = typeof range === "string" ? getDashboardPeriod(range) : range;
   const step = period.bucket === "day" ? "1 day" : "1 month";
   const rows = await prisma.$queryRaw<DashboardMonthlyTrendRow[]>`
@@ -605,6 +611,7 @@ export async function getDashboardMonthlyTrend(
 }
 
 export async function getDashboardCategoryDistribution(period?: DashboardPeriod) {
+  await requireAdmin();
   const rows = period
     ? await prisma.$queryRaw<DashboardCategoryRow[]>`
         WITH bucketed AS (
@@ -665,6 +672,7 @@ export async function getDashboardCategoryDistribution(period?: DashboardPeriod)
 export async function getDashboardSeverityDistribution(
   period?: DashboardPeriod,
 ): Promise<DashboardSeverityPoint[]> {
+  await requireAdmin();
   const rows = period
     ? await prisma.$queryRaw<DashboardSeverityRow[]>`
         WITH bucketed AS (

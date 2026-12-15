@@ -121,7 +121,10 @@ class AuthController extends StateNotifier<AuthState> {
     }
   }
 
-  Future<void> verifyEmail({required String email, required String code}) async {
+  Future<void> verifyEmail({
+    required String email,
+    required String code,
+  }) async {
     state = state.copyWith(clearError: true);
     try {
       final session = await _authService.verifyEmail(email: email, code: code);
@@ -130,7 +133,11 @@ class AuthController extends StateNotifier<AuthState> {
         user: session.user.toJson(),
         refreshToken: session.refreshToken,
       );
-      state = AuthState(isLoading: false, token: session.token, user: session.user);
+      state = AuthState(
+        isLoading: false,
+        token: session.token,
+        user: session.user,
+      );
     } catch (error) {
       state = state.copyWith(isLoading: false, errorMessage: error.toString());
       rethrow;
@@ -225,9 +232,17 @@ class AuthController extends StateNotifier<AuthState> {
     }
   }
 
-  Future<void> logout() async {
-    await _storage.clearSession();
-    state = const AuthState(isLoading: false);
+  Future<void> logout({bool expired = false}) async {
+    try {
+      if (!expired) {
+        await _authService.logout(await _storage.readRefreshToken());
+      }
+    } catch (_) {
+      // Offline sign-out must still remove local credentials.
+    } finally {
+      await _storage.clearSession();
+      state = const AuthState(isLoading: false);
+    }
   }
 }
 
@@ -237,7 +252,10 @@ final authControllerProvider = StateNotifierProvider<AuthController, AuthState>(
       ref.watch(authServiceProvider),
       ref.watch(sessionStorageProvider),
     );
-    ref.listen<int>(sessionExpiredProvider, (_, __) => controller.logout());
+    ref.listen<int>(
+      sessionExpiredProvider,
+      (_, __) => controller.logout(expired: true),
+    );
     return controller;
   },
 );

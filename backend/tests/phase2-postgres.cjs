@@ -28,11 +28,11 @@ app.use("/reports", require("../src/routes/report.routes").default);
 app.use("/schedules", require("../src/routes/schedule.routes").default);
 CloudinaryService.uploadImage = async () => ({ publicId: randomUUID(), url: "https://example.test/proof.png" });
 CloudinaryService.deleteImage = async () => {};
-const api = (user, method, path) => request(app)[method](path).set("Authorization", "Bearer " + generateToken(user.id));
+const api = (user, method, path) => request(app)[method](path).set("Authorization", "Bearer " + generateToken(user.id, user.id));
 const move = (user, report, status) => api(user, "put", "/reports/" + report.id + "/status").send({ status });
 const upload = (user, report) => api(user, "post", "/reports/" + report.id + "/images")
   .field("type", "CLEANUP").field("clientUploadId", randomUUID())
-  .attach("images", Buffer.from("89504e470d0a1a0a0000000d494844520000000100000001", "hex"), "proof.png");
+  .attach("images", Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"), "proof.png");
 const stored = (r) => db.report.findUniqueOrThrow({ where: { id: r.id } });
 
 async function run() {
@@ -41,6 +41,9 @@ async function run() {
     ["LGU_ADMIN", "FIELD_WORKER", "FIELD_WORKER", "FIELD_WORKER", "CITIZEN"].map((role, i) =>
       db.user.create({ data: { email: i + "@example.test", role, password: "disabled", firstName: "Test", lastName: String(i) } })),
   );
+  await db.webSession.createMany({ data: [admin, first, second, third, citizen].map(({ id }) => ({
+    id, userId: id, expiresAt: new Date(Date.now() + 600_000),
+  })) });
   const base = { title: "Test coast", description: "Disposable data", latitude: 7.2, longitude: 125.6 };
   const spam = () => db.report.create({ data: { ...base, category: "no_waste", severity: "SPAM",
     reporterId: citizen.id, analysisStatus: "CLEAN", isSpam: true, spamMarkedAt: new Date(), aiReason: "Example" } });

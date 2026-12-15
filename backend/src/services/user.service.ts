@@ -263,6 +263,8 @@ export class UserService {
     return prisma.user.update({
       where: { id },
       data: {
+        ...((role !== undefined && role !== existing.role || isActive === false || email !== undefined && email !== existing.email)
+          ? { webSessions: { deleteMany: {} } } : {}),
         ...(firstName !== undefined && { firstName }),
         ...(lastName !== undefined && { lastName }),
         ...(email !== undefined && { email }),
@@ -304,7 +306,7 @@ export class UserService {
 
     await prisma.user.update({
       where: { id },
-      data: { isActive: false },
+      data: { isActive: false, webSessions: { deleteMany: {} } },
     });
 
     return { message: "User deactivated successfully", alreadyDeactivated: false };

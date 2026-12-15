@@ -1,3 +1,4 @@
+import { adminApiError } from "@/lib/server-session";
 import prisma from "@/lib/prisma";
 import { corsEmptyResponse, corsResponse } from "@/lib/cors";
 
@@ -8,6 +9,8 @@ export async function OPTIONS() {
 }
 
 export async function GET() {
+  const denied = await adminApiError();
+  if (denied) return denied;
   const baseWhere = {
     isDeleted: false,
     isSpam: false,

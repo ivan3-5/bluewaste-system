@@ -1,6 +1,6 @@
 import { Request, Response } from "express";
 import { AuthService } from "../services/auth.service";
-import { AuthRequest, invalidateAuthUserCache } from "../middleware/auth";
+import { AuthRequest } from "../middleware/auth";
 import { env } from "../config/env";
 import { EmailVerificationError } from "../services/email-verification.service";
 import {
@@ -22,7 +22,7 @@ const WEB_REFRESH_COOKIE = "web_refresh_token";
 const refreshCookieOptions = {
   httpOnly: true,                              // Never accessible via document.cookie
   secure: env.NODE_ENV === "production",       // HTTPS only in prod
-  sameSite: (env.NODE_ENV === "production" ? "none" : "lax") as "none" | "lax",
+  sameSite: "lax" as const,
   maxAge: 7 * 24 * 60 * 60 * 1000,           // 7 days in ms
   path: "/",                                  // Root path so refresh works regardless of routing prefix
 };
@@ -35,11 +35,13 @@ const webCookieOptions = {
 };
 
 function readWebRefreshGrant(req: Request) {
-  const grant = req.body?.refreshToken ?? req.cookies?.[WEB_REFRESH_COOKIE];
+  const grant = req.cookies?.[WEB_REFRESH_COOKIE];
   if (typeof grant !== "string") return null;
   try {
     const claims = verifyRefreshToken(grant);
-    if (claims.sessionId) return { ...claims, grant };
+    if (!claims.sessionId.startsWith("mobile:") && claims.sessionId === req.body?.sessionId) {
+      return { ...claims, grant };
+    }
   } catch {
     // An expired or malformed grant carries no session identity.
   }
@@ -67,7 +69,6 @@ export class AuthController {
   static async resetPassword(req: Request, res: Response) {
     try {
       const userId = await PasswordResetService.reset(req.body.email, req.body.code, req.body.newPassword);
-      await invalidateAuthUserCache(userId);
       await ActivityLogService.log({
         userId,
         action: "USER_PASSWORD_RESET",
@@ -131,7 +132,8 @@ export class AuthController {
         metadata: { channel: web ? "web" : "mobile" },
       });
       res.cookie(web ? WEB_REFRESH_COOKIE : REFRESH_COOKIE, result.refreshToken, web ? webCookieOptions : refreshCookieOptions);
-      res.set("Cache-Control", "no-store").json(result);
+      const { refreshToken: _grant, ...response } = result;
+      res.set("Cache-Control", "no-store").json(response);
     } catch (error: unknown) {
       if (error instanceof EmailVerificationError) {
         if (error.retryAfterSeconds) res.setHeader("Retry-After", error.retryAfterSeconds);
@@ -181,9 +183,9 @@ export class AuthController {
         metadata: { channel: web ? "web" : "mobile" },
       });
       res.cookie(web ? WEB_REFRESH_COOKIE : REFRESH_COOKIE, result.refreshToken, web ? webCookieOptions : refreshCookieOptions);
-      res.set("Cache-Control", "no-store").json(result);
+      const { refreshToken: _grant, ...response } = result;
+      res.set("Cache-Control", "no-store").json(response);
     } catch (error: unknown) {
-      console.error("Login Error Details:", error);
       const message = error instanceof Error ? error.message : "An unexpected error occurred during login";
       if (message === "Invalid email or password") {
         return res.status(401).json({
@@ -199,7 +201,7 @@ export class AuthController {
       res.status(500).json({
         error: {
           code: "INTERNAL_SERVER_ERROR",
-          message
+          message: "Unable to sign in."
         }
       });
     }
@@ -217,10 +219,7 @@ export class AuthController {
         return res.status(401).json({ error: "No refresh token provided" });
       }
       const result = await AuthService.refreshAccessToken(token);
-      if (result.refreshToken) {
-        res.cookie(REFRESH_COOKIE, result.refreshToken, refreshCookieOptions);
-      }
-      res.json(result);
+      res.set("Cache-Control", "no-store").json(result);
     } catch {
       return res.status(401).json({ error: "Invalid or expired refresh token" });
     }
@@ -231,30 +230,27 @@ export class AuthController {
    * Clears the refresh_token cookie and acknowledges logout.
    */
   static async logout(req: Request, res: Response) {
-    let actorId: string | undefined;
-    const authHeader = req.headers.authorization;
-    if (authHeader?.startsWith("Bearer ")) {
-      try {
-        actorId = verifyToken(authHeader.split(" ")[1]).userId;
-      } catch {
-        // Ignore invalid/expired token during logout
-      }
+    const access = req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
+    const grant = req.cookies?.[REFRESH_COOKIE] || req.body?.refreshToken;
+    let claims;
+    try {
+      claims = typeof grant === "string" ? verifyRefreshToken(grant) : access ? verifyToken(access) : null;
+    } catch {
+      // Already expired. Clear the local cookie as well.
     }
-    if (!actorId) {
-      const refreshToken = req.cookies?.[REFRESH_COOKIE] || req.body?.refreshToken;
-      if (typeof refreshToken === "string") {
-        try {
-          actorId = verifyRefreshToken(refreshToken).userId;
-        } catch {
-          // Ignore invalid/expired refresh token during logout
-        }
+    const actorId = claims?.sessionId.startsWith("mobile:") ? claims.userId : undefined;
+    if (actorId && claims) {
+      try {
+        await revokeWebSession(claims);
+      } catch {
+        return sendError(res, 503, "Unable to end session.");
       }
     }
 
     res.clearCookie(REFRESH_COOKIE, {
       httpOnly: true,
       secure: env.NODE_ENV === "production",
-      sameSite: (env.NODE_ENV === "production" ? "none" : "lax") as "none" | "lax",
+      sameSite: "lax" as const,
       path: "/",
     });
 
@@ -336,8 +332,7 @@ export class AuthController {
       const user = await AuthService.getProfile(req.user!.id);
       res.json(user);
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : "Profile not found";
-      res.status(404).json({ error: message });
+      res.status(404).json({ error: "Profile not found" });
     }
   }
 
@@ -347,8 +342,8 @@ export class AuthController {
         req.user!.id,
         req.body.currentPassword,
         req.body.newPassword,
+        req.sessionId,
       );
-      await invalidateAuthUserCache(user.id);
       await ActivityLogService.log({
         userId: user.id,
         userName: formatActorName(user),
@@ -362,7 +357,10 @@ export class AuthController {
       res.set("Cache-Control", "no-store").json(user);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : "Password change failed.";
-      res.status(400).json({ error: message });
+      if (message === "Current password is incorrect." || message === "Choose a password different from your temporary password.") {
+        return sendError(res, 400, message);
+      }
+      return sendError(res, 500, "Password change failed.");
     }
   }
 

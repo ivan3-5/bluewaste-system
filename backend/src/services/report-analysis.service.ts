@@ -1,3 +1,4 @@
+import jwt from "jsonwebtoken";
 import { ReportDedupService } from "./report-dedup.service";
 import prisma from "../config/database";
 import { WasteCategory, AnalysisStatus } from "@prisma/client";
@@ -55,7 +56,13 @@ export class ReportAnalysisService {
     form.append("latitude", String(latitude));
     form.append("longitude", String(longitude));
     const endpoint = new URL("/api/ai/analyze-report", env.WEB_URL);
-    const response = await fetch(endpoint, { method: "POST", body: form, signal: AbortSignal.timeout(120_000) });
+    const grant = jwt.sign({ purpose: "report-analysis" }, env.JWT_SECRET, {
+      algorithm: "HS256", expiresIn: "60s", audience: "bluewaste-analysis",
+    });
+    const response = await fetch(endpoint, {
+      method: "POST", headers: { Authorization: "Bearer " + grant }, redirect: "error",
+      body: form, signal: AbortSignal.timeout(120_000),
+    });
     if (!response.ok) throw new Error(`Web analysis service failed (${response.status})`);
     const result: unknown = await response.json();
     if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Web analysis returned an invalid response");

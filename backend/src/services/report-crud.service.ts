@@ -61,7 +61,7 @@ export function sanitizeReportForPrivacy<T extends Record<string, any>>(
     return report;
   }
 
-  const sanitized: any = { ...report };
+  const sanitized: any = { ...report, reporterId: null };
   if (sanitized.reporter) {
     sanitized.reporter = {
       id: null,
@@ -74,9 +74,8 @@ export function sanitizeReportForPrivacy<T extends Record<string, any>>(
   if (Array.isArray(sanitized.statusHistory)) {
     sanitized.statusHistory = sanitized.statusHistory.map((history: any) => {
       if (
-        history.changedBy &&
-        (history.notes === "Report submitted" ||
-          (report.reporterId && history.changedById === report.reporterId))
+        history.notes === "Report submitted" ||
+        (report.reporterId && (history.changedById === report.reporterId || history.changedBy?.id === report.reporterId))
       ) {
         return {
           ...history,
@@ -302,6 +301,8 @@ export class ReportCrudService {
       where.isSpam = false;
     } else if (viewer.role === Role.CITIZEN) {
       where.reporterId = viewer.id;
+    } else if (viewer.role !== Role.LGU_ADMIN) {
+      throw new Error("Insufficient permissions.");
     }
 
     const report = await prisma.report.findFirst({
@@ -355,6 +356,18 @@ export class ReportCrudService {
     }
 
     const { cleanupSchedule, cleanupParticipants, ...details } = report;
+    if (viewer.role !== Role.LGU_ADMIN) {
+      // A citizen or an assigned worker needs names, not private contact details.
+      for (const person of [details.reporter, details.assignedTo,
+        ...(details.assignedWorkers ?? []).map(({ worker }) => worker),
+        ...(cleanupSchedule?.workers ?? []).map(({ worker }) => worker),
+        ...(cleanupParticipants ?? []).map(({ worker }) => worker)]) {
+        if (person) {
+          person.email = "";
+          person.phone = null;
+        }
+      }
+    }
     if (viewer.role !== Role.CITIZEN && cleanupParticipants?.length) {
       return sanitizeReportForPrivacy({ ...details, assignedWorkers: recordedCrew(cleanupParticipants) }, viewer.id);
     }
@@ -598,16 +611,19 @@ export class ReportCrudService {
         { description: { contains: search, mode: "insensitive" } },
         { address: { contains: search, mode: "insensitive" } },
         {
+          isAnonymous: false,
           reporter: {
             is: { firstName: { contains: search, mode: "insensitive" } },
           },
         },
         {
+          isAnonymous: false,
           reporter: {
             is: { lastName: { contains: search, mode: "insensitive" } },
           },
         },
         {
+          isAnonymous: false,
           reporter: {
             is: { email: { contains: search, mode: "insensitive" } },
           },
@@ -840,43 +856,19 @@ export class ReportCrudService {
     };
     if (filters.status) where.status = filters.status;
 
-    let reports: Array<{ id: string; title: string; isSpam: boolean }> = [];
-    let total = 0;
-
-    try {
-      [reports, total] = await Promise.all([
-        prisma.report.findMany({
-          where,
-          include: {
-            images: true,
-            _count: { select: { images: true, statusHistory: true } },
-          },
-          orderBy: { createdAt: "desc" },
-          skip: (pagination.page - 1) * pagination.limit,
-          take: pagination.limit,
-        }),
-        prisma.report.count({ where }),
-      ]);
-    } catch (error) {
-      const legacyWhere: Prisma.ReportWhereInput = { reporterId: userId };
-      if (filters.status) legacyWhere.status = filters.status;
-
-      [reports, total] = await Promise.all([
-        prisma.report.findMany({
-          where: legacyWhere,
-          include: {
-            images: true,
-            _count: { select: { images: true } },
-          },
-          orderBy: { createdAt: "desc" },
-          skip: (pagination.page - 1) * pagination.limit,
-          take: pagination.limit,
-        }),
-        prisma.report.count({ where: legacyWhere }),
-      ]);
-      console.warn("getMyReports fallback query used:", error);
-    }
-
+    const [reports, total] = await Promise.all([
+      prisma.report.findMany({
+        where,
+        include: {
+          images: true,
+          _count: { select: { images: true, statusHistory: true } },
+        },
+        orderBy: { createdAt: "desc" },
+        skip: (pagination.page - 1) * pagination.limit,
+        take: pagination.limit,
+      }),
+      prisma.report.count({ where }),
+    ]);
     return buildPaginatedResponse(reports, total, pagination);
   }
 

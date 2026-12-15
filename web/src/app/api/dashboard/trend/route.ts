@@ -1,3 +1,4 @@
+import { adminApiError } from "@/lib/server-session";
 import { NextRequest } from "next/server";
 import { corsEmptyResponse, corsResponse } from "@/lib/cors";
 import {
@@ -13,6 +14,8 @@ export async function OPTIONS() {
 }
 
 export async function GET(request: NextRequest) {
+  const denied = await adminApiError();
+  if (denied) return denied;
   const rangeParam = request.nextUrl.searchParams.get("range");
   const typeParam = request.nextUrl.searchParams.get("type");
 
@@ -24,7 +27,7 @@ export async function GET(request: NextRequest) {
   }
 
   const daysParam = request.nextUrl.searchParams.get("days");
-  const days = daysParam ? Math.max(1, Number(daysParam) || 30) : 30;
+  const days = daysParam ? Math.min(366, Math.max(1, Math.trunc(Number(daysParam)) || 30)) : 30;
 
   const rows = await getDashboardTrend(days);
 

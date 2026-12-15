@@ -1,3 +1,4 @@
+vi.mock("@/lib/server-session", () => ({ requireAdmin: vi.fn(), adminApiError: vi.fn() }));
 import { describe, expect, it, vi } from "vitest";
 import {
   isSpamNotification,

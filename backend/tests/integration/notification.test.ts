@@ -25,9 +25,10 @@ app.use(express.json());
 app.use("/api/v1/notifications", notificationRoutes);
 
 const citizenId = "00000000-0000-4000-8000-000000000003";
-const makeToken = (userId: string) => `Bearer ${jwt.sign({ userId }, testSecret)}`;
+const makeToken = (userId: string) => `Bearer ${jwt.sign({ userId, purpose: "access", sessionId: "test" }, testSecret, { expiresIn: "1h" })}`;
 
 beforeEach(() => {
+  prismaMock.webSession.findFirst.mockResolvedValue({ id: "test" } as never);
   vi.clearAllMocks();
   prismaMock.user.findUnique.mockImplementation((async ({ where }) => ({
     id: where.id,

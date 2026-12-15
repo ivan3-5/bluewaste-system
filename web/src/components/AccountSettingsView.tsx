@@ -79,7 +79,10 @@ export function AccountSettingsView() {
     setMessage(null);
 
     try {
-      const response = await api.put(`/users/${user.id}`, formData);
+      const { firstName, lastName, phone, address, avatarUrl } = formData;
+      const response = await api.put("/auth/profile", {
+        firstName, lastName, phone, address, avatarUrl: avatarUrl || null,
+      });
       updateUser(response.data);
       setMessage({ type: "success", text: "Profile updated successfully!" });
     } catch (error: unknown) {
@@ -240,7 +243,7 @@ export function AccountSettingsView() {
                     name="email"
                     type="email"
                     value={formData.email}
-                    onChange={handleChange}
+                    readOnly
                     required
                     className="h-12 rounded-xl bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-base shadow-sm"
                   />

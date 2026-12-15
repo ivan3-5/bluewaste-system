@@ -1,3 +1,4 @@
+vi.mock("@/lib/server-session", () => ({ requireAdmin: vi.fn(), adminApiError: vi.fn() }));
 import { readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
 import { describe, expect, it, vi, beforeEach } from "vitest";

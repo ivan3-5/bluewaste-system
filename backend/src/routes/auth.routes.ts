@@ -29,14 +29,14 @@ router.post("/forgot-password", authLimiter, validate(forgotPasswordSchema), Aut
 router.post("/reset-password", authLimiter, validate(resetPasswordSchema), AuthController.resetPassword);
 
 // Refresh: read HttpOnly cookie, return new access token
-router.post("/refresh", AuthController.refresh);
+router.post("/refresh", authLimiter, AuthController.refresh);
 
 // Logout: clear the HttpOnly refresh_token cookie
 router.post("/logout", AuthController.logout);
 
 router.post("/web/login", authLimiter, validate(loginSchema), (req, res) => AuthController.login(req, res, true));
 router.post("/web/verify-email", authLimiter, validate(verifyEmailSchema), (req, res) => AuthController.verifyEmail(req, res, true));
-router.post("/web/refresh", AuthController.refreshWeb);
+router.post("/web/refresh", authLimiter, AuthController.refreshWeb);
 router.get("/web/session", authenticate, AuthController.webSession);
 router.post("/web/activity", authenticate, AuthController.webActivity);
 router.post("/web/logout", AuthController.logoutWeb);
@@ -45,6 +45,7 @@ router.get("/me", authenticate, AuthController.getProfile);
 router.post(
   "/change-password",
   authenticate,
+  authLimiter,
   validate(changePasswordSchema),
   AuthController.changePassword,
 );

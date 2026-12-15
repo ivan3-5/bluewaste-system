@@ -2,12 +2,14 @@ import prisma from "../config/database";
 import { hashPassword, comparePassword } from "../utils/password";
 import {
   generateToken,
-  generateRefreshToken,
   verifyRefreshToken,
 } from "../utils/jwt";
 import { Role } from "@prisma/client";
 import { EmailVerificationError, EmailVerificationService } from "./email-verification.service";
-import { createWebSession } from "./web-session.service";
+import { createWebSession, createMobileSession, getActiveWebSession } from "./web-session.service";
+
+// A fixed bcrypt digest at the same cost as newly registered accounts.
+const DUMMY_DIGEST = "$2b$12$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
 
 export class AuthService {
   static async register(data: {
@@ -70,7 +72,7 @@ export class AuthService {
     // Always run bcrypt compare to prevent timing-based email enumeration.
     // Without this, a missing user returns instantly while a valid user takes
     // ~100ms for bcrypt — leaking which emails are registered.
-    const isValid = user ? await comparePassword(password, user.password) : false;
+    const isValid = await comparePassword(password, user?.password ?? DUMMY_DIGEST);
     if (!user || !user.isActive || !isValid) {
       throw new Error("Invalid email or password");
     }
@@ -95,10 +97,7 @@ export class AuthService {
         mustChangePassword: user.mustChangePassword,
         createdAt: user.createdAt,
       },
-      ...(web ? await createWebSession(user.id) : {
-        token: generateToken(user.id),
-        refreshToken: generateRefreshToken(user.id),
-      }),
+      ...(web ? await createWebSession(user.id) : await createMobileSession(user.id)),
     };
   }
 
@@ -106,10 +105,7 @@ export class AuthService {
     const user = await EmailVerificationService.verify(email, code);
     return {
       user,
-      ...(web ? await createWebSession(user.id) : {
-        token: generateToken(user.id),
-        refreshToken: generateRefreshToken(user.id),
-      }),
+      ...(web ? await createWebSession(user.id) : await createMobileSession(user.id)),
     };
   }
 
@@ -117,7 +113,7 @@ export class AuthService {
     return EmailVerificationService.resend(email);
   }
 
-  static async changePassword(userId: string, currentPassword: string, newPassword: string) {
+  static async changePassword(userId: string, currentPassword: string, newPassword: string, sessionId?: string) {
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: { id: true, password: true, isActive: true, emailVerified: true },
@@ -133,7 +129,11 @@ export class AuthService {
     const hashedPassword = await hashPassword(newPassword);
     return prisma.user.update({
       where: { id: userId },
-      data: { password: hashedPassword, mustChangePassword: false },
+      data: {
+        password: hashedPassword,
+        mustChangePassword: false,
+        webSessions: { deleteMany: sessionId ? { id: { not: sessionId } } : {} },
+      },
       select: {
         id: true,
         email: true,
@@ -156,21 +156,10 @@ export class AuthService {
     } catch {
       throw new Error("Invalid or expired refresh token");
     }
-    if (payload.sessionId) throw new Error("Invalid refresh token");
-
-    const user = await prisma.user.findUnique({
-      where: { id: payload.userId },
-      select: { id: true, isActive: true, emailVerified: true },
-    });
-
-    if (!user || !user.isActive || !user.emailVerified) {
+    if (!payload.sessionId.startsWith("mobile:") || !(await getActiveWebSession(payload))) {
       throw new Error("Invalid or expired refresh token");
     }
-
-    return {
-      token: generateToken(user.id),
-      refreshToken: generateRefreshToken(user.id),
-    };
+    return { token: generateToken(payload.userId, payload.sessionId) };
   }
 
   static async getProfile(userId: string) {

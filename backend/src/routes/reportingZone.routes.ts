@@ -1,12 +1,12 @@
 import { Router } from "express";
-import { authenticate } from "../middleware/auth";
+import { authenticate, optionalAuth } from "../middleware/auth";
 import { authorize } from "../middleware/authorize";
 import { ReportingZoneController } from "../controllers/reportingZone.controller";
 
 const router = Router();
 
 // Public read — citizens need active zones to validate location before submitting
-router.get("/", ReportingZoneController.list);
+router.get("/", optionalAuth, ReportingZoneController.list);
 
 // Admin write operations
 router.post(

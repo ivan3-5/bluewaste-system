@@ -1,9 +1,9 @@
+if (!process.env.DATABASE_URL) throw new Error("Set DATABASE_URL before running this script.");
 const { Client } = require('pg');
 
 async function main() {
   const client = new Client({
-    connectionString: 'postgresql://neondb_owner:npg_q4UilKyaZdu2@ep-solitary-thunder-a1ajp2py.ap-southeast-1.aws.neon.tech/neondb?sslmode=require',
-    ssl: { rejectUnauthorized: false }
+    connectionString: process.env.DATABASE_URL,
   });
 
   try {
@@ -40,8 +40,8 @@ async function main() {
 
     await client.end();
     console.log('Migration complete!');
-  } catch (err) {
-    console.error('Migration failed:', err.message);
+  } catch {
+    console.error('Migration failed. Check database connectivity and schema permissions.');
     await client.end().catch(() => {});
     process.exit(1);
   }

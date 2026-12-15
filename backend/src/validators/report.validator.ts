@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const createReportSchema = z.object({
-  title: z.string().min(3, "Title must be at least 3 characters").max(200),
+  title: z.string().trim().min(3, "Title must be at least 3 characters").max(200),
   description: z
     .string()
     .trim()
@@ -36,12 +36,12 @@ export const createReportSchema = z.object({
   /** Pre-computed confidence (0.0–1.0) from the client-side YOLO pipeline */
   analysisConfidence: z.number().min(0).max(1).nullable().optional(),
   /** Number of waste items detected by client-side analysis */
-  analysisWasteCount: z.number().int().min(0).nullable().optional(),
-  aiModel: z.string().nullable().optional(),
-  aiCategories: z.array(z.string()).nullable().optional(),
+  analysisWasteCount: z.number().int().min(0).max(2147483647).nullable().optional(),
+  aiModel: z.string().max(120).nullable().optional(),
+  aiCategories: z.array(z.string().trim().min(1).max(100)).max(100).nullable().optional(),
   aiReason: z.string().max(2000).nullable().optional(),
-  aiProcessingMs: z.number().int().min(0).nullable().optional(),
-  aiGeminiMs: z.number().int().min(0).nullable().optional(),
+  aiProcessingMs: z.number().int().min(0).max(2147483647).nullable().optional(),
+  aiGeminiMs: z.number().int().min(0).max(2147483647).nullable().optional(),
 });
 
 
@@ -86,6 +86,12 @@ export const mapFilterSchema = mapQuerySchema.refine(validDateRange, {
   message: "End of date range must be after its start",
 });
 
+export const radiusFilterSchema = mapQuerySchema.extend({
+  radius: z.coerce.number().positive().max(5000).optional(),
+  hasCleanupSchedule: z.enum(["true", "false"]).optional(),
+  excludeStatus: mapQuerySchema.shape.status,
+}).refine(validDateRange, { message: "Invalid date range" });
+
 export const assignedReportFilterSchema = mapQuerySchema.extend({
   page: z.string().regex(/^\d+$/, "page must be a positive integer").optional(),
 }).refine(validDateRange, {
@@ -126,8 +132,8 @@ export const reportFilterSchema = z.object({
 
 export const assignWorkerSchema = z
   .object({
-    assignedToId: z.string().optional(),
-    workerIds: z.array(z.string()).optional(),
+    assignedToId: z.string().min(1).max(128).optional(),
+    workerIds: z.array(z.string().min(1).max(128)).min(1).max(100).optional(),
   })
   .refine(
     (data) =>

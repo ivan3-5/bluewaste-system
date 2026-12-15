@@ -28,7 +28,7 @@ describe("report map date filters", () => {
 
     expect(prismaMock.report.groupBy).toHaveBeenCalledWith({
       by: ["status"],
-      where: { isDeleted: false, isSpam: false, createdAt },
+      where: { isDeleted: false, isSpam: false, OR: [{ severity: null }, { severity: { not: "SPAM" } }], createdAt },
       _count: { _all: true },
     });
     expect(counts).toEqual({ PENDING: 0, CLEANED: 2 });
@@ -45,7 +45,7 @@ describe("report map date filters", () => {
     prismaMock.report.findMany.mockResolvedValue([]);
     await ReportGeoService.getMapData({ ...filters, limit: "500" });
     expect(prismaMock.report.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { isDeleted: false, isSpam: false, createdAt },
+      where: { isDeleted: false, isSpam: false, OR: [{ severity: null }, { severity: { not: "SPAM" } }], createdAt },
       take: 500,
     }));
   });
@@ -54,14 +54,14 @@ describe("report map date filters", () => {
     prismaMock.report.findMany.mockResolvedValue([]);
     await ReportGeoService.getRadiusGroupedReports({ ...filters, limit: "500", radius: "50" });
     expect(prismaMock.report.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { isDeleted: false, isSpam: false, createdAt },
+      where: { isDeleted: false, isSpam: false, OR: [{ severity: null }, { severity: { not: "SPAM" } }], createdAt },
       take: 500,
     }));
   });
 
   it("retains older incidents with in-range reports and returns scoped marker data", async () => {
     const reportDate = new Date("2026-02-04T06:00:00.000Z");
-    const visibleReports = { isDeleted: false, isSpam: false, createdAt };
+    const visibleReports = { isDeleted: false, isSpam: false, OR: [{ severity: null }, { severity: { not: "SPAM" } }], createdAt };
     prismaMock.wasteIncident.findMany.mockResolvedValue([{
       id: "incident-1", createdAt: new Date("2025-01-01T00:00:00Z"),
       contributorCount: 5, _count: { reports: 1 },
@@ -106,7 +106,7 @@ describe("report map date filters", () => {
       excludeStatus: "CLEANED",
     });
     expect(prismaMock.report.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { isDeleted: false, isSpam: false, createdAt, status: { not: "CLEANED" } },
+      where: { isDeleted: false, isSpam: false, OR: [{ severity: null }, { severity: { not: "SPAM" } }], createdAt, status: { not: "CLEANED" } },
       take: 500,
     }));
   });

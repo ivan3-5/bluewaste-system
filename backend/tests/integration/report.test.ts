@@ -135,6 +135,8 @@ describe('Anonymous Report Privacy Tests', () => {
       ]
     }
     const sanitized = sanitizeReportForPrivacy(report as any, 'admin-123')
+    expect(sanitized.reporterId).toBeNull()
+    expect(sanitized.statusHistory[0].changedById).toBeNull()
     expect(sanitized.reporter.firstName).toBe('Anonymous')
     expect(sanitized.reporter.lastName).toBe('Citizen')
     expect(sanitized.reporter.email).toBeNull()

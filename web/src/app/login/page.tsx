@@ -37,7 +37,7 @@ const features = [
 ];
 
 export default function LoginPage() {
-  const { user, isLoading, login, verifyEmail, resendVerification } = useAuth();
+  const { user, isLoading, login, verifyEmail, resendVerification, logout } = useAuth();
   const router = useRouter();
   const role = user?.role;
   const [error, setError] = useState("");
@@ -71,9 +71,15 @@ export default function LoginPage() {
   }, [isLoading]);
 
   useEffect(() => {
+    if (isLoading) return;
+    if (new URLSearchParams(window.location.search).get("reauth") === "1") {
+      window.history.replaceState(window.history.state, "", "/login");
+      if (user) logout();
+      return;
+    }
     if (user?.mustChangePassword) router.replace("/change-password");
     else if (role) router.replace(accountHome(role));
-  }, [role, router, user?.mustChangePassword]);
+  }, [role, router, user, isLoading, logout]);
 
   const onSubmit = async (data: LoginForm) => {
     try {

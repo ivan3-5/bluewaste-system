@@ -1,4 +1,4 @@
-import { Request, Response, NextFunction } from "express";
+import express, { Request, Response, NextFunction } from "express";
 import { Ratelimit } from "@upstash/ratelimit";
 import { Redis } from "@upstash/redis";
 import rateLimit from "express-rate-limit";
@@ -8,13 +8,6 @@ import { env } from "../config/env";
 // Key extractor — honours X-Forwarded-For set by trusted proxies
 // ---------------------------------------------------------------------------
 const getClientIp = (req: Request): string => {
-  const forwardedFor = req.headers["x-forwarded-for"];
-  if (typeof forwardedFor === "string" && forwardedFor.trim().length > 0) {
-    return forwardedFor.split(",")[0].trim();
-  }
-  if (Array.isArray(forwardedFor) && forwardedFor.length > 0) {
-    return forwardedFor[0].split(",")[0].trim();
-  }
   return (req.ip || req.socket.remoteAddress || "unknown").toString();
 };
 
@@ -46,10 +39,15 @@ function buildUpstashLimiter(
 // ---------------------------------------------------------------------------
 // Express middleware wrapper around @upstash/ratelimit
 // ---------------------------------------------------------------------------
-function makeUpstashMiddleware(limiter: UpstashLimiter, errorMessage: string) {
+function makeUpstashMiddleware(limiter: UpstashLimiter, fallback: express.RequestHandler, errorMessage: string) {
   return async (req: Request, res: Response, next: NextFunction) => {
     const ip = getClientIp(req);
-    const result = await limiter.limit(ip);
+    let result;
+    try {
+      result = await limiter.limit(ip);
+    } catch {
+      return fallback(req, res, next);
+    }
 
     // Set standard rate limit response headers
     res.setHeader("RateLimit-Limit", result.limit);
@@ -57,6 +55,7 @@ function makeUpstashMiddleware(limiter: UpstashLimiter, errorMessage: string) {
     res.setHeader("RateLimit-Reset", Math.ceil(result.reset / 1000));
 
     if (!result.success) {
+      res.setHeader("Retry-After", Math.max(1, Math.ceil((result.reset - Date.now()) / 1000)));
       return res.status(429).json({ error: errorMessage });
     }
     next();
@@ -67,6 +66,7 @@ function makeUpstashMiddleware(limiter: UpstashLimiter, errorMessage: string) {
 // Determine whether Upstash is configured
 // ---------------------------------------------------------------------------
 const useRedis =
+  env.NODE_ENV !== "test" &&
   Boolean(env.UPSTASH_REDIS_REST_URL) &&
   Boolean(env.UPSTASH_REDIS_REST_TOKEN);
 
@@ -120,6 +120,7 @@ const memoryUpload = rateLimit({
 export const generalLimiter = useRedis
   ? makeUpstashMiddleware(
       buildUpstashLimiter(100, 60, "general"),
+      memoryGeneral,
       "Too many requests, please try again later.",
     )
   : memoryGeneral;
@@ -128,6 +129,7 @@ export const generalLimiter = useRedis
 export const authLimiter = useRedis
   ? makeUpstashMiddleware(
       buildUpstashLimiter(10, 60, "auth"),
+      memoryAuth,
       "Too many authentication attempts, please try again later.",
     )
   : memoryAuth;
@@ -136,6 +138,7 @@ export const authLimiter = useRedis
 export const uploadLimiter = useRedis
   ? makeUpstashMiddleware(
       buildUpstashLimiter(20, 60, "upload"),
+      memoryUpload,
       "Too many upload requests, please try again later.",
     )
   : memoryUpload;

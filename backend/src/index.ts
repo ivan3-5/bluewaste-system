@@ -46,34 +46,13 @@ const vercelOrigins = [
 
 const allowedOrigins = new Set(
   [
-    normalizeOrigin(env.WEB_URL),
-    "http://localhost:3001",
-    normalizeOrigin(env.MOBILE_URL),
-    "http://localhost:3000",
-    "http://localhost:8081",
-    "https://bluewaste-management-system.vercel.app",
-    "https://bluewaste-system.vercel.app",
+    ...(env.NODE_ENV === "production"
+      ? [process.env.WEB_URL, process.env.MOBILE_URL].filter((url): url is string => !!url)
+      : [env.WEB_URL, env.MOBILE_URL, "http://localhost:3000", "http://localhost:3001", "http://localhost:8081"]),
     ...additionalOrigins,
     ...vercelOrigins,
   ].map(normalizeOrigin),
 );
-
-const isTrustedVercelPreviewOrigin = (origin: string): boolean => {
-  try {
-    const url = new URL(origin);
-    if (url.protocol !== "https:") {
-      return false;
-    }
-
-    return (
-      /^bluewaste-management-system(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(
-        url.hostname,
-      ) || /^bluewaste-system(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(url.hostname)
-    );
-  } catch {
-    return false;
-  }
-};
 
 const corsOptions: cors.CorsOptions = {
   origin(origin, callback) {
@@ -85,10 +64,7 @@ const corsOptions: cors.CorsOptions = {
 
     const normalizedOrigin = normalizeOrigin(origin);
 
-    if (
-      allowedOrigins.has(normalizedOrigin) ||
-      isTrustedVercelPreviewOrigin(normalizedOrigin)
-    ) {
+    if (allowedOrigins.has(normalizedOrigin)) {
       callback(null, true);
       return;
     }
@@ -99,7 +75,7 @@ const corsOptions: cors.CorsOptions = {
 };
 
 // Ensure correct client IP detection behind reverse proxies/load balancers.
-app.set("trust proxy", 1);
+app.set("trust proxy", process.env.VERCEL ? 1 : false);
 
 // Security middleware
 app.use(helmet());
@@ -107,15 +83,25 @@ app.use(cors(corsOptions));
 app.use(compression());
 
 // Body parsing
-app.use(express.json({ limit: "10mb" }));
-app.use(express.urlencoded({ extended: true }));
+app.use(generalLimiter);
+app.use(express.json({ limit: "256kb" }));
+app.use(express.urlencoded({ extended: false, limit: "64kb", parameterLimit: 64 }));
 app.use(cookieParser());
 
 // Logging
-app.use(pinoHttp({ logger }));
+app.use(pinoHttp({
+  logger,
+  wrapSerializers: false,
+  serializers: {
+    req: (req: Request) => ({ method: req.method, path: req.path }),
+    res: (res: Response) => ({ statusCode: res.statusCode }),
+  },
+}));
 
-// Rate limiting
-app.use(generalLimiter);
+app.use((req, res, next) => {
+  if (req.headers.authorization || req.headers.cookie) res.set("Cache-Control", "private, no-store");
+  next();
+});
 
 // Health check
 app.get("/health", (req, res) => {

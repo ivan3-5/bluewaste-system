@@ -1,3 +1,4 @@
+import { uploadLimiter } from "../middleware/rateLimiter";
 import { Router } from "express";
 import { ReportController } from "../controllers/report.controller";
 import { authenticate, optionalAuth } from "../middleware/auth";
@@ -7,6 +8,7 @@ import {
   createReportSchema,
   updateStatusSchema,
   mapFilterSchema,
+  radiusFilterSchema,
   heatmapFilterSchema,
   reportFilterSchema,
   assignWorkerSchema,
@@ -46,13 +48,15 @@ router.get(
 router.get(
   "/radius-groups",
   optionalAuth,
+  validate(radiusFilterSchema, "query"),
   ReportController.getRadiusGroups,
 );
 
-// Public / optional auth report creation routes
+// Anonymous submissions still have an authenticated citizen owner.
 router.post(
   "/",
-  optionalAuth,
+  authenticate,
+  authorize("CITIZEN"),
   validate(createReportSchema),
   ReportController.create,
 );
@@ -65,7 +69,7 @@ router.get(
   ReportController.getReports,
 );
 
-router.get("/my-reports", authenticate, ReportController.getMyReports);
+router.get("/my-reports", authenticate, authorize("CITIZEN"), validate(assignedReportFilterSchema, "query"), ReportController.getMyReports);
 router.get(
   "/assigned",
   authenticate,
@@ -97,7 +101,9 @@ router.put(
 // Image upload
 router.post(
   "/:id/images",
-  optionalAuth,
+  authenticate,
+  authorize("CITIZEN", "FIELD_WORKER"),
+  uploadLimiter,
   upload.array("images", 5),
   validateUploadedImages,
   ReportController.addImages,

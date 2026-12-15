@@ -5,6 +5,7 @@ import { ReportAnalysisService } from "../../src/services/report-analysis.servic
 const config = vi.hoisted(() => ({
   YOLO_API_URL: "https://example.hf.space/analyze",
   USE_GEMINI: false,
+  JWT_SECRET: "test-analysis-service",
   WEB_URL: "https://web.example.com",
 }));
 vi.mock("../../src/config/env", () => ({ env: config }));

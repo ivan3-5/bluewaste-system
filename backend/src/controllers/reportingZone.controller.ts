@@ -7,9 +7,9 @@ import { ActivityLogService, formatActorName } from "../services/activity-log.se
 export class ReportingZoneController {
   static async list(req: AuthRequest, res: Response) {
     try {
-      const activeOnly = req.query.all !== "true";
+      const activeOnly = req.user?.role !== "LGU_ADMIN" || req.query.all !== "true";
       const zones = await ReportingZoneService.list(activeOnly);
-      res.json(zones);
+      res.json(req.user?.role === "LGU_ADMIN" ? zones : zones.map(({ createdBy, ...zone }) => zone));
     } catch (error) {
       handleControllerError(
         res,

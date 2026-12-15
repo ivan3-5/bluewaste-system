@@ -7,6 +7,7 @@ import { useAuth } from "@/providers/AuthProvider";
 import { useCreateReport, useUploadReportImages } from "@/hooks/useReports";
 import { dbSeverityToAiLabel, formatWasteAnalysis, isStrongerPhoto, parseYoloSeverity, severityFromWasteCount, type DbSeverity } from "@/lib/severity";
 import { useReportingZones, isPointInAnyZone } from "@/hooks/useReportingZones";
+import { analyzeReportPhoto } from "@/lib/api";
 import { getApiErrorMessage } from "@/lib/apiError";
 import { isDemoModeOn } from "@/hooks/useDemoMode";
 import { useReportPhotoAnalysis } from "@/hooks/useReportPhotoAnalysis";
@@ -125,7 +126,6 @@ function toBoolean(value: unknown, fallback = false): boolean {
 
 async function requestAnalyzeWaste(
   formData: FormData,
-  token: string,
 ): Promise<any> {
   // Local development can exercise this flow without an analysis provider.
   try {
@@ -171,35 +171,11 @@ async function requestAnalyzeWaste(
   } catch (e) {
     // fall through to real request on any error
   }
-  const endpoints = ["/api/ai/analyze-report"];
-  let lastErrorMessage = "Failed to analyze image.";
-
-  for (const endpoint of endpoints) {
-    try {
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-        body: formData,
-      });
-
-      if (response.ok) return await response.json();
-      const payload = await response.json().catch(() => ({}));
-      lastErrorMessage =
-        payload?.message || payload?.error || "Failed to analyze image.";
-
-      // On this monorepo Vercel deployment, /api may resolve to backend first.
-      if (response.status !== 404) {
-        throw new Error(lastErrorMessage);
-      }
-    } catch (error) {
-      lastErrorMessage =
-        error instanceof Error ? error.message : "Failed to analyze image.";
-    }
+  try {
+    return await analyzeReportPhoto(formData);
+  } catch (error) {
+    throw new Error(getApiErrorMessage(error, "Failed to analyze image."));
   }
-
-  throw new Error(lastErrorMessage);
 }
 
 export default function SubmitReportPage() {
@@ -395,7 +371,7 @@ export default function SubmitReportPage() {
     formData.append("longitude", String(location?.lng ?? 0));
     formData.append("citizenId", user?.id || "citizen");
 
-    const payload = await requestAnalyzeWaste(formData, token);
+    const payload = await requestAnalyzeWaste(formData);
     console.log("🔍 Waste Analysis API JSON Output:", payload);
 
     const model = typeof payload?.model === "string" ? payload.model : "unknown";

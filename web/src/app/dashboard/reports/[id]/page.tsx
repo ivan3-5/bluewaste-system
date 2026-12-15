@@ -36,13 +36,7 @@ type PageProps = {
 
 export default async function ReportDetailPage({ params }: PageProps) {
   const { id } = await params;
-  let report;
-
-  try {
-    report = await getDashboardReportById(id);
-  } catch {
-    report = null;
-  }
+  const report = await getDashboardReportById(id);
 
   if (report && (report.isSpam || report.severity === "SPAM")) {
     redirect("/dashboard/spam");

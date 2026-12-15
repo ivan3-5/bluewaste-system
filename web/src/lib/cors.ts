@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 export const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
+  "Cache-Control": "private, no-store",
   "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization",
 };

@@ -28,13 +28,6 @@ const nextConfig: NextConfig = {
   experimental: {
     optimizePackageImports: ["lucide-react", "date-fns"],
     serverActions: {
-      allowedOrigins: [
-        "localhost:3000",
-        "localhost:5000",
-        "bluewaste-system.onrender.com",
-        "*.onrender.com",
-        "*.vercel.app",
-      ],
       bodySizeLimit: "10mb",
     },
   },

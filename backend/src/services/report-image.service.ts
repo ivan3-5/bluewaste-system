@@ -28,7 +28,10 @@ export class ReportImageService {
     const requesterId = requester?.id;
     const type = typeParam === "CLEANUP" ? ImageType.CLEANUP : ImageType.REPORT;
     const workerCleanup = type === ImageType.CLEANUP;
-    if (!requesterId || (workerCleanup && requester?.role !== Role.FIELD_WORKER)) {
+    if (typeParam !== undefined && typeParam !== "REPORT" && typeParam !== "CLEANUP") {
+      throw new Error("Invalid image type");
+    }
+    if (!requesterId || requester?.role !== (workerCleanup ? Role.FIELD_WORKER : Role.CITIZEN)) {
       throw new Error("Insufficient permissions.");
     }
     const assignment = workerCleanup ? assignedWorkerFilter(requesterId) : {};
@@ -37,7 +40,7 @@ export class ReportImageService {
       select: { reporterId: true, status: true, isDeleted: true, isSpam: true },
     });
     if (!report) throw new Error("Report not found");
-    if (!workerCleanup && requester?.role !== Role.LGU_ADMIN && report.reporterId !== requesterId) {
+    if (!workerCleanup && (report.isDeleted || report.reporterId !== requesterId)) {
       throw new Error("Insufficient permissions.");
     }
 
@@ -52,6 +55,9 @@ export class ReportImageService {
       if (saved) return [saved];
       if (type === ImageType.CLEANUP &&
           await prisma.removedCleanupPhoto.findUnique({ where: { id: imageId } })) return [];
+    }
+    if (!workerCleanup && report.status !== ReportStatus.PENDING) {
+      throw new Error("Insufficient permissions.");
     }
     if (workerCleanup && (report.isDeleted || report.isSpam || report.status !== ReportStatus.IN_PROGRESS)) {
       throw new Error(CLEANUP_TASK_NOT_IN_PROGRESS);
@@ -89,6 +95,10 @@ export class ReportImageService {
         if (currentTask && currentTask.status !== ReportStatus.IN_PROGRESS) {
           throw new Error(CLEANUP_TASK_NOT_IN_PROGRESS);
         }
+        if (!workerCleanup && !(await tx.report.findFirst({
+          where: { id: reportId, reporterId: requesterId, isDeleted: false, status: "PENDING" },
+          select: { id: true },
+        }))) throw new Error("Insufficient permissions.");
         const count = await tx.reportImage.count({ where });
         if (count + uploaded.length > MAX_PHOTOS_PER_TYPE) {
           throw new Error(REPORT_PHOTO_LIMIT_MESSAGE);

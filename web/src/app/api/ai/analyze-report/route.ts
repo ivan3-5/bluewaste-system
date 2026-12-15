@@ -1,10 +1,10 @@
+import { checkUpload, decodeImage, readUploadForm } from "@/lib/upload-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { createHash } from "crypto";
 import { analyzeImageWithGemini, GeminiError } from "@/lib/ai/gemini";
 import { validateGeminiResult, type GeminiWasteResult } from "@/lib/ai/validator";
 import { analyzeImageWithYolo, YoloRequestError, type YoloAnalysis } from "@/lib/ai/yolo";
 import { aiSeverityFromWasteCount, dbSeverityToAiLabel, formatWasteAnalysis, parseYoloSeverity, type AiSeverityLabel, type DbSeverity } from "@/lib/severity";
-import { uploadToCloudinary } from "@/lib/cloudinary";
 import prisma from "@/lib/prisma";
 
 export const runtime = "nodejs";
@@ -84,7 +84,6 @@ export async function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
     headers: {
-      "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "POST, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type, Authorization",
     },
@@ -92,6 +91,8 @@ export async function OPTIONS() {
 }
 
 export async function POST(request: NextRequest) {
+  const denied = await checkUpload(request, "analysis");
+  if (denied) return denied;
   const totalStart = Date.now();
   const providerSetting = process.env.USE_GEMINI?.trim().toLowerCase() || "false";
   const useGemini = providerSetting === "true";
@@ -99,31 +100,25 @@ export async function POST(request: NextRequest) {
   try {
     if (providerSetting !== "true" && providerSetting !== "false") {
       console.error("[AI] USE_GEMINI must be true or false");
-      return jsonError(500, "Server misconfiguration: USE_GEMINI must be true or false.");
+      return jsonError(500, "Analysis service unavailable.");
     }
     // ── 0. Early env var checks — fail fast with clear messages ───────────
     if (useGemini && !process.env.GEMINI_API_KEY) {
       console.error("[AI] GEMINI_API_KEY is not set in environment variables");
-      return jsonError(500, "Server misconfiguration: GEMINI_API_KEY is not set. Contact the administrator.");
+      return jsonError(500, "Analysis service unavailable.");
     }
     if (!process.env.DATABASE_URL) {
       console.error("[AI] DATABASE_URL is not set in environment variables");
-      return jsonError(500, "Server misconfiguration: DATABASE_URL is not set. Contact the administrator.");
+      return jsonError(500, "Analysis service unavailable.");
     }
 
     // ── 1. Parse multipart form data ──────────────────────────────────────
-    let formData: FormData;
-    try {
-      formData = await request.formData();
-    } catch {
-      return jsonError(400, "Invalid multipart/form-data request.");
-    }
+    const formData = await readUploadForm(request);
+    if (!(formData instanceof FormData)) return formData;
 
     const image = formData.get("image");
     const latitudeRaw = formData.get("latitude");
     const longitudeRaw = formData.get("longitude");
-    const citizenId = formData.get("citizenId")?.toString().trim() || null;
-    const description = formData.get("description")?.toString().trim() || null;
 
     // ── 2. Validate image field ───────────────────────────────────────────
     if (!(image instanceof File)) {
@@ -145,29 +140,26 @@ export async function POST(request: NextRequest) {
     const latitude = latitudeRaw !== null ? Number(latitudeRaw) : NaN;
     const longitude = longitudeRaw !== null ? Number(longitudeRaw) : NaN;
 
-    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+    if (typeof latitudeRaw !== "string" || !latitudeRaw.trim() ||
+        typeof longitudeRaw !== "string" || !longitudeRaw.trim() ||
+        !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+        Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
       return jsonError(400, "latitude and longitude must be valid numbers.");
     }
 
     // ── 4. Read image buffer ──────────────────────────────────────────────
-    const imageBuffer = Buffer.from(await image.arrayBuffer());
+    const imageBuffer = await decodeImage(image, MAX_FILE_SIZE_BYTES);
+    if (!imageBuffer) return NextResponse.json({ message: "Invalid image content." }, { status: 400 });
     const imageHash = hashBuffer(imageBuffer);
 
-    // Log metadata only — never log image bytes
-    console.info(
-      `[AI] Incoming request — size: ${image.size}B, type: ${image.type}, hash: ${imageHash.slice(0, 12)}…`,
-    );
-
     // ── 5. Deduplication check ────────────────────────────────────────────
-    const existingRows = await prisma.$queryRaw<{ id: string; hasWaste: boolean; categories: string[]; severity: string | null; wasteCount: number | null; aiModel: string; status: string }[]>`
+    const existingRows = await prisma.$queryRaw<{ hasWaste: boolean; categories: string[]; severity: string | null; wasteCount: number | null; aiModel: string }[]>`
       SELECT
-        id,
         "analysisStatus" != 'CLEAN' AS "hasWaste",
         "aiCategories" AS categories,
         severity,
         "analysisWasteCount" AS "wasteCount",
-        "aiModel",
-        status
+        "aiModel"
       FROM "Report"
       WHERE "aiImageHash" = ${imageHash}
         AND "aiModel" = ${useGemini ? (process.env.GEMINI_MODEL || "gemini-3.5-flash") : "yolo"}
@@ -178,7 +170,6 @@ export async function POST(request: NextRequest) {
     const cached = existingRows[0];
     const yoloSeverity = cached && !useGemini ? parseYoloSeverity(cached.severity) : undefined;
     if (cached && (useGemini || yoloSeverity)) {
-      console.info(`[AI] Duplicate image detected — returning cached result for report ${cached.id}`);
 
       const hasWaste = yoloSeverity ? yoloSeverity !== "SPAM" : cached.hasWaste;
       const severityLabel = yoloSeverity ? dbSeverityToAiLabel(yoloSeverity) : !hasWaste ? "None" : cached.wasteCount != null
@@ -193,24 +184,13 @@ export async function POST(request: NextRequest) {
         model: cached.aiModel,
         provider: useGemini ? "gemini" : "yolo",
         reportId: null,
-        status: yoloSeverity ? (hasWaste ? "PENDING" : "REJECTED") : cached.status,
+        status: hasWaste ? "PENDING" : "REJECTED",
         cached: true,
         message: hasWaste ? undefined : formatWasteAnalysis(false, "None"),
       });
     }
 
-    // ── 6. Upload image to Cloudinary ─────────────────────────────────────
-    // Best effort: clients upload the report image separately, so a storage
-    // failure must not block the AI analysis.
-    let imageUrl: string | null = null;
-
-    try {
-      const uploaded = await uploadToCloudinary(imageBuffer, "bluewaste/ai-reports", 20_000);
-      imageUrl = uploaded.secureUrl;
-    } catch (err) {
-      console.error("[AI] Cloudinary upload failed — continuing without stored image:", err);
-    }
-
+    // Analysis is transient. Only an explicit report upload stores the photo.
     let aiResult: YoloAnalysis | GeminiWasteResult;
     let modelName: string;
     if (useGemini) {
@@ -232,28 +212,19 @@ export async function POST(request: NextRequest) {
           }
           if (err.code === "MODEL_NOT_FOUND") {
             console.error("[AI] Gemini model not found — GEMINI_MODEL env var may be set to an invalid model name");
-            return jsonError(500, "Server misconfiguration: Analysis model not found. Please contact support.");
+            return jsonError(500, "Analysis service unavailable.");
           }
           if (err.code === "INVALID_JSON") {
             console.error("[AI] Gemini returned invalid JSON — logged for admin review. code:", err.code);
             return jsonError(422, "Analysis service returned an unrecognized response. Please retry your upload.");
           }
         }
-        console.error("[AI] Gemini unexpected error:", err);
-        return jsonError(500, `Unexpected error during photo analysis: ${err instanceof Error ? err.message : String(err)}`);
+        return jsonError(500, "Photo analysis failed.");
       }
 
       const { result: rawResult, modelName: geminiModelName, latencyMs, tokenUsage } = geminiResponse;
       const validation = validateGeminiResult(rawResult);
       if (!validation.valid) {
-        console.error(
-          "[AI] Validation failure — field:",
-          validation.error.field,
-          "message:",
-          validation.error.message,
-          "raw:",
-          JSON.stringify(rawResult).slice(0, 500),
-        );
         return jsonError(
           422,
           "Analysis response failed validation. Please retry your upload.",
@@ -277,7 +248,7 @@ export async function POST(request: NextRequest) {
       try {
         aiResult = await analyzeImageWithYolo(imageBuffer, image.type, image.name);
       } catch (error) {
-        console.error("[AI] YOLO analysis failed:", error);
+        console.error("[AI] YOLO analysis failed");
         if (error instanceof YoloRequestError) return jsonError(error.status, error.message);
         return jsonError(503, "YOLO analysis failed. Please try again or contact the administrator.");
       }
@@ -299,14 +270,12 @@ export async function POST(request: NextRequest) {
         provider: useGemini ? "gemini" : "yolo",
         reportId: null,
         status: reportStatus,
-        imageUrl,
+        imageUrl: null,
         ...(isSpam && { message: aiResult.reason }),
       },
       { status: 200 },
     );
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err ?? "Unknown error");
-    console.error("[AI] Unhandled error in analyze-report:", msg);
-    return jsonError(500, `Unexpected server error: ${msg}`);
+  } catch {
+    return jsonError(500, "Photo analysis failed.");
   }
 }

@@ -33,9 +33,10 @@ app.get("/api/v1/private-area", authenticate, (_req, res) => res.json({ access: 
 
 const userId = "00000000-0000-4000-8000-000000000088";
 let currentUser: Record<string, any>;
-const token = () => `Bearer ${jwt.sign({ userId }, testSecret)}`;
+const token = () => `Bearer ${jwt.sign({ userId, purpose: "access", sessionId: "test" }, testSecret, { expiresIn: "1h" })}`;
 
 beforeEach(async () => {
+  prismaMock.webSession.findFirst.mockResolvedValue({ id: "test" } as never);
   vi.clearAllMocks();
   currentUser = {
     id: userId,

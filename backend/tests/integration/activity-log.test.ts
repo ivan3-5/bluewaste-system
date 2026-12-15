@@ -38,7 +38,7 @@ const citizenId = "00000000-0000-4000-8000-000000000003";
 const reportId = "00000000-0000-4000-8000-000000000010";
 
 const makeToken = (userId: string) =>
-  `Bearer ${jwt.sign({ userId }, testSecret)}`;
+  `Bearer ${jwt.sign({ userId, purpose: "access", sessionId: "test" }, testSecret, { expiresIn: "1h" })}`;
 
 const usersById: Record<string, any> = {
   [adminId]: {
@@ -71,6 +71,7 @@ const usersById: Record<string, any> = {
 };
 
 beforeEach(() => {
+  prismaMock.webSession.findFirst.mockResolvedValue({ id: "test" } as never);
   vi.clearAllMocks();
   prismaMock.user.findUnique.mockImplementation(
     (async ({ where }: { where: { id?: string } }) =>

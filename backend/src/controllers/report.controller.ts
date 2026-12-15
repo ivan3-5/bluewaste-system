@@ -1,5 +1,6 @@
+import { approximate, publicMapPoint } from "../utils/report-privacy";
 import { Response } from "express";
-import { ReportCrudService } from "../services/report-crud.service";
+import { ReportCrudService, sanitizeReportForPrivacy } from "../services/report-crud.service";
 import { ReportGeoService } from "../services/report-geo.service";
 import { ReportSpamService } from "../services/report-spam.service";
 import { CLEANUP_PHOTO_LOCKED, CLEANUP_PHOTO_NOT_FOUND, REPORT_PHOTO_LIMIT_MESSAGE, ReportImageService } from "../services/report-image.service";
@@ -146,7 +147,7 @@ export class ReportController {
       const reports = await ReportGeoService.getMapData(query);
       res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
       res.setHeader("Pragma", "no-cache");
-      res.json(reports);
+      res.json(req.user?.role === "LGU_ADMIN" ? reports : reports.map(publicMapPoint));
     } catch (error) {
       handleControllerError(res, error, "Failed to fetch map data", "MAP_DATA_FETCH_FAILED");
     }
@@ -156,8 +157,10 @@ export class ReportController {
     try {
       const query = (req.query || {}) as QueryFilters;
       const data = await ReportGeoService.getHeatmapData(query);
-      res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=120");
-      res.json(data);
+      res.setHeader("Cache-Control", "private, no-store");
+      res.json(req.user?.role === "LGU_ADMIN" ? data : data.map(point => ({
+        lat: approximate(point.lat), lng: approximate(point.lng), intensity: point.intensity,
+      })));
     } catch (error) {
       handleControllerError(
         res,
@@ -179,7 +182,9 @@ export class ReportController {
       const incidents = await ReportGeoService.getIncidentMapData(query);
       res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
       res.setHeader("Pragma", "no-cache");
-      res.json(incidents);
+      res.json(req.user?.role === "LGU_ADMIN" ? incidents : incidents.map(point => ({
+        ...publicMapPoint(point), contributorCount: point.contributorCount, reportIds: [], imageUrl: null,
+      })));
     } catch (error) {
       handleControllerError(
         res,
@@ -205,7 +210,20 @@ export class ReportController {
       const result = await ReportGeoService.getRadiusGroupedReports(query as any);
       res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
       res.setHeader("Pragma", "no-cache");
-      res.json(result);
+      const admin = req.user?.role === "LGU_ADMIN";
+      res.json({
+        ...result,
+        groups: result.groups.map(group => admin ? {
+          ...group, reports: group.reports.map(row => sanitizeReportForPrivacy(row)),
+        } : {
+          id: group.id, center: {
+            latitude: approximate(group.center.latitude), longitude: approximate(group.center.longitude),
+          },
+          radiusMeters: group.radiusMeters, reportCount: group.reportCount, citizenCount: group.citizenCount,
+          isGrouped: group.isGrouped, reports: group.reports.map(publicMapPoint),
+          pairwiseDistances: [], distancesFromCenter: [],
+        }),
+      });
     } catch (error) {
       handleControllerError(
         res,
@@ -248,7 +266,7 @@ export class ReportController {
   static async restoreSpam(req: AuthRequest, res: Response) {
     try {
       const report = await ReportSpamService.restoreSpam(req.params.id, req.user!);
-      res.json(report);
+      res.json(sanitizeReportForPrivacy(report));
     } catch (error) {
       handleControllerError(
         res,

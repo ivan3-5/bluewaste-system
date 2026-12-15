@@ -58,6 +58,18 @@ describe("report photos", () => {
     expect(prismaMock.activityLog.create).not.toHaveBeenCalled();
   });
 
+  it("checks ownership and pending status before storing citizen photos", async () => {
+    for (const record of [
+      { reporterId: "other", status: "PENDING" },
+      { reporterId: "citizen", status: "CLEANED" },
+    ]) {
+      prismaMock.report.findUnique.mockResolvedValueOnce(record as never);
+      await expect(ReportImageService.addImagesToReport("report", [file], { id: "citizen", role: "CITIZEN" }))
+        .rejects.toThrow("Insufficient permissions.");
+    }
+    expect(CloudinaryService.uploadImage).not.toHaveBeenCalled();
+  });
+
   it("prevents a citizen from providing cleanup proof on their own report", async () => {
     await expect(ReportImageService.addImagesToReport("report", [file], { id: "citizen", role: "CITIZEN" }, "CLEANUP"))
       .rejects.toThrow("Insufficient permissions.");
@@ -107,6 +119,7 @@ describe("report photos", () => {
   it("starts analysis for the primary report photo", async () => {
     prismaMock.reportImage.count.mockResolvedValue(0);
 
+    prismaMock.report.findUnique.mockResolvedValue({ reporterId: "citizen", status: "PENDING" } as never);
     await ReportImageService.addImagesToReport("report", [file], { id: "citizen", role: "CITIZEN" });
 
     expect(ReportAnalysisService.analyzeReport).toHaveBeenCalledWith("report");

@@ -5,6 +5,7 @@ import Image from "next/image";
 import { useAuth } from "@/providers/AuthProvider";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { analyzeReportPhoto } from "@/lib/api";
 import { getApiErrorMessage } from "@/lib/apiError";
 import { useReportPhotoAnalysis } from "@/hooks/useReportPhotoAnalysis";
 import { MAX_REPORT_PHOTOS, REPORT_PHOTO_ACCEPT, selectReportPhotos } from "@/lib/report-photos";
@@ -145,14 +146,9 @@ export default function ReportWastePage() {
     formData.append("latitude", String(latitude ?? 0));
     formData.append("longitude", String(longitude ?? 0));
     if (user?.id) formData.append("citizenId", user.id);
-    const response = await fetch("/api/ai/analyze-report", {
-      method: "POST", headers: { Authorization: `Bearer ${token}` }, body: formData,
+    const data = await analyzeReportPhoto(formData).catch((error) => {
+      throw new Error(getApiErrorMessage(error, "Failed to analyze image."));
     });
-    if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      throw new Error(data.message || data.error || "Failed to analyze image");
-    }
-    const data = await response.json();
     if (data.provider === "yolo" || data.model === "yolo") {
       const severity = parseYoloSeverity(data.severity);
       if (!severity) throw new Error("YOLO returned an invalid severity. Retry this photo.");

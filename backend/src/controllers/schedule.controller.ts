@@ -1,3 +1,4 @@
+import { scheduleResponse } from "../utils/report-privacy";
 import { Response } from "express";
 import { Prisma } from "@prisma/client";
 import { ScheduleService } from "../services/schedule.service";
@@ -60,7 +61,7 @@ export class ScheduleController {
           workerCount: schedule.workers?.length ?? 0,
         },
       });
-      res.status(201).json(schedule);
+      res.status(201).json(scheduleResponse(schedule, req.user?.role !== "LGU_ADMIN"));
     } catch (error) {
       handleScheduleSaveError(res, error, "create");
     }
@@ -72,7 +73,7 @@ export class ScheduleController {
         req.params.id,
         req.user!.role === "FIELD_WORKER" ? req.user!.id : undefined,
       );
-      res.json(schedule);
+      res.json(scheduleResponse(schedule, req.user?.role !== "LGU_ADMIN"));
     } catch (error) {
       handleControllerError(res, error, "Failed to fetch schedule", "SCHEDULE_FETCH_FAILED");
     }
@@ -96,7 +97,7 @@ export class ScheduleController {
         entityId: schedule.id,
         metadata: { updatedFields: Object.keys(req.body || {}) },
       });
-      res.json(schedule);
+      res.json(scheduleResponse(schedule, req.user?.role !== "LGU_ADMIN"));
     } catch (error) {
       handleScheduleSaveError(res, error, "update");
     }
@@ -123,7 +124,7 @@ export class ScheduleController {
         entityId: schedule.id,
         metadata: { status, notes: notes ?? undefined },
       });
-      res.json(schedule);
+      res.json(scheduleResponse(schedule, req.user?.role !== "LGU_ADMIN"));
     } catch (error) {
       handleControllerError(
         res,
@@ -147,7 +148,7 @@ export class ScheduleController {
         entityType: "CleanupSchedule",
         entityId: req.params.id,
       });
-      res.json(result);
+      res.json(scheduleResponse(result, req.user?.role !== "LGU_ADMIN"));
     } catch (error) {
       handleControllerError(
         res,
@@ -162,7 +163,7 @@ export class ScheduleController {
     try {
       const query = (req.query || {}) as QueryFilters;
       const result = await ScheduleService.getSchedules(query);
-      res.json(result);
+      res.json(scheduleResponse(result, req.user?.role !== "LGU_ADMIN"));
     } catch (error) {
       handleControllerError(res, error, "Failed to fetch schedules", "SCHEDULE_FETCH_FAILED");
     }
@@ -171,7 +172,7 @@ export class ScheduleController {
   static async getUpcoming(req: AuthRequest, res: Response) {
     try {
       const schedules = await ScheduleService.getUpcomingPublic();
-      res.json(schedules);
+      res.json(scheduleResponse(schedules, req.user?.role !== "LGU_ADMIN"));
     } catch (error) {
       handleControllerError(
         res,
@@ -189,7 +190,7 @@ export class ScheduleController {
         req.user!.id,
         query,
       );
-      res.json(result);
+      res.json(scheduleResponse(result, req.user?.role !== "LGU_ADMIN"));
     } catch (error) {
       handleControllerError(
         res,
@@ -206,7 +207,7 @@ export class ScheduleController {
         req.params.id,
         req.user!.role === "FIELD_WORKER" ? req.user!.id : undefined,
       );
-      res.json(report);
+      res.json(scheduleResponse(report, req.user?.role !== "LGU_ADMIN"));
     } catch (error) {
       handleControllerError(
         res,

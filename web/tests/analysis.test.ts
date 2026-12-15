@@ -1,3 +1,4 @@
+vi.mock("@/lib/upload-guard", async (load) => ({ ...await load<typeof import("@/lib/upload-guard")>(), checkUpload: vi.fn() }));
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
@@ -30,7 +31,7 @@ const yoloPayload = {
 
 function request() {
   const form = new FormData();
-  form.append("image", new File(["test"], "test.png", { type: "image/png" }));
+  form.append("image", new File([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64")], "test.png", { type: "image/png" }));
   form.append("latitude", "1");
   form.append("longitude", "2");
   return new NextRequest("http://localhost/api/ai/analyze-report", { method: "POST", body: form });
@@ -38,7 +39,7 @@ function request() {
 
 function legacyRequest(saveIfDirty = false) {
   const form = new FormData();
-  form.append("image", new File(["test"], "test.png", { type: "image/png" }));
+  form.append("image", new File([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64")], "test.png", { type: "image/png" }));
   if (saveIfDirty) form.append("saveIfDirty", "true");
   return new NextRequest("http://localhost/api/analyze-waste", {
     method: "POST", body: form, headers: { Authorization: "Bearer test" },
@@ -186,7 +187,7 @@ describe("web image analysis", () => {
     vi.stubEnv("USE_GEMINI", "yes");
     const response = await POST(request());
     expect(response.status).toBe(500);
-    expect((await response.json()).message).toContain("USE_GEMINI");
+    expect((await response.json()).message).toBe("Analysis service unavailable.");
     expect(mocks.gemini).not.toHaveBeenCalled();
   });
 

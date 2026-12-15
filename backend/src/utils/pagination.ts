@@ -23,7 +23,7 @@ export const getPaginationParams = (query: Record<string, unknown> | {
   const parsedPage = Number.parseInt(pageRaw, 10);
   const parsedLimit = Number.parseInt(limitRaw, 10);
 
-  const page = Number.isNaN(parsedPage) ? 1 : Math.max(1, parsedPage);
+  const page = Number.isNaN(parsedPage) ? 1 : Math.min(10_000_000, Math.max(1, parsedPage));
   const limit = Number.isNaN(parsedLimit)
     ? 20
     : Math.min(100, Math.max(1, parsedLimit));

@@ -38,8 +38,9 @@ router.put(
   (req: AuthRequest, res: Response, next: NextFunction) => {
     if (req.user?.role === "LGU_ADMIN" || req.user?.id === req.params.id) {
       if (req.user?.role !== "LGU_ADMIN") {
-        delete req.body.role;
-        delete req.body.isActive;
+        if (["role", "isActive", "email"].some((key) => Object.prototype.hasOwnProperty.call(req.body ?? {}, key))) {
+          return res.status(403).json({ error: "Use the authorized account management flow." });
+        }
       }
       return next();
     }

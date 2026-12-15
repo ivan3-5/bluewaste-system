@@ -4,6 +4,7 @@ import "package:flutter_riverpod/flutter_riverpod.dart";
 import "../../../core/network/api_exception.dart";
 import "../../../core/providers.dart";
 import "../domain/app_user.dart";
+import "../../reports/data/photo_upload.dart";
 
 class AuthSession {
   const AuthSession({
@@ -44,6 +45,18 @@ class AuthService {
   AuthService(this._dio);
 
   final Dio _dio;
+
+  Future<void> logout(String? refreshToken) async {
+    await _dio.post<void>(
+      "/auth/logout",
+      options: Options(
+        headers: {
+          if (refreshToken != null) "Cookie": "refresh_token=$refreshToken",
+        },
+        receiveTimeout: const Duration(seconds: 5),
+      ),
+    );
+  }
 
   Future<AuthSession> login({
     required String email,
@@ -91,7 +104,10 @@ class AuthService {
     }
   }
 
-  Future<AuthSession> verifyEmail({required String email, required String code}) async {
+  Future<AuthSession> verifyEmail({
+    required String email,
+    required String code,
+  }) async {
     try {
       final response = await _dio.post<Map<String, dynamic>>(
         "/auth/verify-email",
@@ -160,10 +176,7 @@ class AuthService {
     try {
       final response = await _dio.post<Map<String, dynamic>>(
         "/auth/change-password",
-        data: {
-          "currentPassword": currentPassword,
-          "newPassword": newPassword,
-        },
+        data: {"currentPassword": currentPassword, "newPassword": newPassword},
       );
       return AppUser.fromJson(response.data ?? <String, dynamic>{});
     } on DioException catch (error) {
@@ -204,7 +217,7 @@ class AuthService {
   Future<String> uploadImage({required String filePath}) async {
     try {
       final formData = FormData.fromMap({
-        "image": await MultipartFile.fromFile(filePath),
+        "image": await prepareUploadPhoto(filePath),
       });
 
       final response = await _dio.post<Map<String, dynamic>>(

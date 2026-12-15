@@ -22,13 +22,14 @@ const profile = {
   isActive: false,
 };
 const token = (role: "LGU_ADMIN" | "FIELD_WORKER" | "CITIZEN") =>
-  `Bearer ${jwt.sign({ userId: role }, testSecret)}`;
+  `Bearer ${jwt.sign({ userId: role, purpose: "access", sessionId: "test" }, testSecret, { expiresIn: "1h" })}`;
 const admin = token("LGU_ADMIN");
 
 beforeEach(() => {
+  prismaMock.webSession.findFirst.mockResolvedValue({ id: "test" } as never);
   prismaMock.user.findUnique.mockImplementation(async ({ where }) => {
     if (where.id === userId) return profile as never;
-    return { ...profile, id: where.id, role: where.id, isActive: true } as never;
+    return { ...profile, id: where.id, role: where.id, isActive: true, emailVerified: true } as never;
   });
 });
 
@@ -51,7 +52,7 @@ describe("Admin user history", () => {
     await request(app).get(path + "/reports?status=UNKNOWN").set("Authorization", admin).expect(400);
     await request(app).get(path + "/schedules?limit=101").set("Authorization", admin).expect(400);
     await request(app).get("/api/users/invalid").set("Authorization", admin).expect(400);
-    prismaMock.user.findUnique.mockResolvedValue(null);
+    prismaMock.user.findUnique.mockImplementation(async ({ where }) => where.id === userId ? null : { ...profile, id: where.id, role: "LGU_ADMIN", isActive: true, emailVerified: true } as never);
     await request(app).get(path + "/reports").set("Authorization", admin).expect(404);
     expect(prismaMock.report.findMany).not.toHaveBeenCalled();
   });
@@ -109,7 +110,7 @@ describe("Admin user history", () => {
   });
 
   it("does not look up schedules for a citizen profile", async () => {
-    prismaMock.user.findUnique.mockResolvedValue({ ...profile, role: "CITIZEN" } as never);
+    prismaMock.user.findUnique.mockImplementation(async ({ where }) => where.id === userId ? { ...profile, role: "CITIZEN" } as never : { ...profile, id: where.id, role: "LGU_ADMIN", isActive: true, emailVerified: true } as never);
     const res = await request(app).get(path + "/schedules").set("Authorization", admin).expect(200);
     expect(res.body.pagination.total).toBe(0);
     expect(prismaMock.cleanupScheduleWorker.count).not.toHaveBeenCalled();

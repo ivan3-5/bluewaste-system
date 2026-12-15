@@ -78,6 +78,7 @@ describe("Web session idle expiry", () => {
       password: "test-password",
     }).expect(200);
 
+    expect(body).not.toHaveProperty("refreshToken");
     expect(body.sessionId).toBe("new");
     expect(body.expiresAt).toBe(startedAt + 15 * minute);
     expect(headers["set-cookie"][0]).toContain("HttpOnly");
@@ -90,7 +91,7 @@ describe("Web session idle expiry", () => {
     const otherToken = generateToken(userId, "second");
 
     vi.setSystemTime(startedAt + 14 * minute);
-    await request(app).post(`${webAuth}/refresh`).send({ refreshToken })
+    await request(app).post(`${webAuth}/refresh`).set("Cookie", "web_refresh_token=" + refreshToken).send({ sessionId: "first" })
       .expect(200).expect(({ body }) => expect(body.expiresAt).toBe(startedAt + 15 * minute));
     vi.setSystemTime(startedAt + 14 * minute + 1000);
     await request(app).post(`${webAuth}/activity`).set("Authorization", `Bearer ${token}`)
@@ -103,14 +104,14 @@ describe("Web session idle expiry", () => {
 
     vi.setSystemTime(startedAt + 29 * minute);
     await request(app).post(`${webAuth}/activity`).set("Authorization", `Bearer ${token}`).expect(401);
-    await request(app).post(`${webAuth}/refresh`).send({ refreshToken }).expect(401);
+    await request(app).post(`${webAuth}/refresh`).set("Cookie", "web_refresh_token=" + refreshToken).send({ sessionId: "first" }).expect(401);
     await request(app).post("/api/v1/auth/refresh").send({ refreshToken }).expect(401);
   });
 
   it("revokes only the signed-out session", async () => {
     const refreshToken = generateRefreshToken(userId, "first");
-    await request(app).post(`${webAuth}/logout`).send({ refreshToken }).expect(204);
-    await request(app).post(`${webAuth}/refresh`).send({ refreshToken }).expect(401);
+    await request(app).post(`${webAuth}/logout`).set("Cookie", "web_refresh_token=" + refreshToken).send({ sessionId: "first" }).expect(204);
+    await request(app).post(`${webAuth}/refresh`).set("Cookie", "web_refresh_token=" + refreshToken).send({ sessionId: "first" }).expect(401);
     await request(app).get(`${webAuth}/session`)
       .set("Authorization", `Bearer ${generateToken(userId, "first")}`).expect(401);
     await request(app).get(`${webAuth}/session`)

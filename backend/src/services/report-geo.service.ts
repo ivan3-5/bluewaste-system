@@ -9,6 +9,13 @@ import {
   RadiusGroup,
 } from "../utils/geo-grouping";
 
+// Legacy reports can have a spam severity even when the newer flag is false.
+const visibleMapReport: Prisma.ReportWhereInput = {
+  isDeleted: false,
+  isSpam: false,
+  OR: [{ severity: null }, { severity: { not: Severity.SPAM } }],
+};
+
 export type ReportMapData = {
   id: string;
   title: string;
@@ -48,8 +55,7 @@ export class ReportGeoService {
     const groups = await prisma.report.groupBy({
       by: ["status"],
       where: {
-        isDeleted: false,
-        isSpam: false,
+        ...visibleMapReport,
         ...(createdAt && { createdAt }),
       },
       _count: { _all: true },
@@ -73,63 +79,32 @@ export class ReportGeoService {
     const createdAt = getReportDateFilter(filters ?? {});
 
     const where: Prisma.ReportWhereInput = {
-      isDeleted: false,
-      isSpam: false,
+      ...visibleMapReport,
       createdAt,
     };
     if (filters?.status) where.status = filters.status;
     if (filters?.category) where.category = filters.category;
 
-    let reports: ReportMapData[] = [];
-
-    try {
-      reports = (await prisma.report.findMany({
-        where,
-        select: {
-          id: true,
-          title: true,
-          description: true,
-          aiReason: true,
-          category: true,
-          status: true,
-          severity: true,
-          latitude: true,
-          longitude: true,
-          address: true,
-          createdAt: true,
-          updatedAt: true,
-          images: { take: 1, select: { imageUrl: true } },
-        },
-        orderBy: { createdAt: "desc" },
-        take: limit,
-      })) as unknown as ReportMapData[];
-    } catch (error) {
-      // Backward-compatible fallback for deployments with older DB schema.
-      const legacyWhere: Prisma.ReportWhereInput = { createdAt };
-      if (filters?.status) legacyWhere.status = filters.status;
-      if (filters?.category) legacyWhere.category = filters.category;
-
-      reports = await prisma.report.findMany({
-        where: legacyWhere,
-        select: {
-          id: true,
-          title: true,
-          description: true,
-          category: true,
-          status: true,
-          latitude: true,
-          longitude: true,
-          createdAt: true,
-          images: { take: 1, select: { imageUrl: true } },
-        },
-        orderBy: { createdAt: "desc" },
-        take: limit,
-      }) as unknown as ReportMapData[];
-
-      console.warn("getMapData fallback query used:", error);
-    }
-
-    return reports;
+    return prisma.report.findMany({
+      where,
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        aiReason: true,
+        category: true,
+        status: true,
+        severity: true,
+        latitude: true,
+        longitude: true,
+        address: true,
+        createdAt: true,
+        updatedAt: true,
+        images: { take: 1, select: { imageUrl: true } },
+      },
+      orderBy: { createdAt: "desc" },
+      take: limit,
+    });
   }
 
   static async getHeatmapData(filters?: { limit?: string }) {
@@ -151,8 +126,7 @@ export class ReportGeoService {
 
     const reports = await prisma.report.findMany({
       where: {
-        isDeleted: false,
-        isSpam: false,
+        ...visibleMapReport,
         status: { not: ReportStatus.CLEANED },
       },
       select: {
@@ -192,7 +166,7 @@ export class ReportGeoService {
       ? Math.min(Math.max(parsedLimit, 1), 5000)
       : 2000;
     const createdAt = getReportDateFilter(filters ?? {});
-    const visibleReports = { isDeleted: false, isSpam: false, createdAt };
+    const visibleReports = { ...visibleMapReport, createdAt };
 
     const where: Prisma.WasteIncidentWhereInput = {};
     if (filters?.status) where.status = filters.status;
@@ -306,8 +280,7 @@ export class ReportGeoService {
       : 2000;
 
     const where: Prisma.ReportWhereInput = {
-      isDeleted: false,
-      isSpam: false,
+      ...visibleMapReport,
       createdAt: getReportDateFilter(filters ?? {}),
     };
 
@@ -336,14 +309,6 @@ export class ReportGeoService {
         address: true,
         isAnonymous: true,
         reporterId: true,
-        reporter: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            email: true,
-          },
-        },
         cleanupScheduleId: true,
         cleanupSchedule: {
           select: {
@@ -366,7 +331,7 @@ export class ReportGeoService {
 
     // Match the web Waste Map: active and cleaned reports form separate areas
     // even when their coordinates overlap, so status colors stay meaningful.
-    const reportRows = reports as any[];
+    const reportRows = reports;
     const activeReports = reportRows.filter(
       (report) => report.status !== ReportStatus.CLEANED,
     );

@@ -17,7 +17,7 @@ type SessionRequest = InternalAxiosRequestConfig & SessionRequestOptions;
 
 export function endWebSession(session: WebSession, idle = false) {
   if (clearWebSession(session.sessionId, idle)) {
-    void authApi.post("/auth/web/logout", { refreshToken: session.refreshToken }).catch(() => {});
+    void authApi.post("/auth/web/logout", { sessionId: session.sessionId }).catch(() => {});
   }
 }
 
@@ -50,7 +50,7 @@ function refreshWebSession(session: WebSession) {
 
   const pending = authApi.post<SessionTiming & { token: string }>(
     "/auth/web/refresh",
-    { refreshToken: session.refreshToken },
+    { sessionId: session.sessionId },
   ).then(({ data }) => {
     const active = getCurrentWebSession();
     if (active?.sessionId !== session.sessionId) throw new CanceledError("Web session changed");
@@ -98,6 +98,16 @@ export function checkWebSession(sessionId: string, signal: AbortSignal, activity
   return activityAgeMs === undefined
     ? api.get<SessionTiming>("/auth/web/session", config)
     : api.post<SessionTiming>("/auth/web/activity", { activityAgeMs }, config);
+}
+
+// Analysis runs on Next, including when the Express API has a separate local port.
+// Use the same session-bound refresh and replay checks as other authenticated calls.
+export async function analyzeReportPhoto(form: FormData) {
+  const response = await api.post("/ai/analyze-report", form, {
+    baseURL: "/api",
+    headers: { "Content-Type": "multipart/form-data" },
+  });
+  return response.data;
 }
 
 export { authApi };

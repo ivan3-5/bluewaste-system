@@ -7,6 +7,11 @@ const isLocalDevelopment =
   env.NODE_ENV === "development" && !process.env.VERCEL;
 
 export const logger = pino({
+  redact: {
+    paths: ["req.headers.authorization", "req.headers.cookie", 'res.headers["set-cookie"]',
+      "req.body", "password", "token", "refreshToken", "err.config.headers", "err.request"],
+    remove: true,
+  },
   level: env.NODE_ENV === "test" ? "silent" : "info",
   transport: isLocalDevelopment
     ? {

@@ -7,6 +7,12 @@ const { routes } = JSON.parse(readFileSync(
 )) as { routes: Array<{ src: string; dest: string }> };
 
 describe("report API routing", () => {
+  it.each(["stats", "categories", "trend", "severity"])("routes %s to the guarded dashboard handler", (name) => {
+    const path = "/api/dashboard/" + name;
+    const route = routes.find(({ src }) => new RegExp(src).test(path));
+    expect(route?.dest).toBe("/web" + path);
+  });
+
   it.each([
     "/api/reports",
     "/api/reports/00000000-0000-4000-8000-000000000010",

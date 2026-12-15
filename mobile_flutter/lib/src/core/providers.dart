@@ -12,7 +12,12 @@ final sessionStorageProvider = Provider<SessionStorage>((ref) {
 /// Incremented when the server rejects the refresh token and the session is cleared.
 final sessionExpiredProvider = StateProvider<int>((ref) => 0);
 
-const _authPaths = ["/auth/login", "/auth/register", "/auth/refresh"];
+const _authPaths = [
+  "/auth/login",
+  "/auth/register",
+  "/auth/refresh",
+  "/auth/logout",
+];
 
 final dioProvider = Provider<Dio>((ref) {
   final storage = ref.watch(sessionStorageProvider);
@@ -31,8 +36,7 @@ final dioProvider = Provider<Dio>((ref) {
 
   /// New access token, or null if the refresh token is missing or rejected.
   /// Network/server failures rethrow so the session is kept.
-  Future<String?> refreshAccessToken() async {
-    final refreshToken = await storage.readRefreshToken();
+  Future<String?> refreshAccessToken(String? refreshToken) async {
     if (refreshToken == null || refreshToken.isEmpty) return null;
     try {
       final response = await plainDio.post<Map<String, dynamic>>(
@@ -41,6 +45,7 @@ final dioProvider = Provider<Dio>((ref) {
       );
       final token = response.data?["token"]?.toString();
       if (token == null || token.isEmpty) return null;
+      if (refreshToken != await storage.readRefreshToken()) return null;
       await storage.writeToken(token);
       return token;
     } on DioException catch (e) {
@@ -50,10 +55,17 @@ final dioProvider = Provider<Dio>((ref) {
     }
   }
 
+  String? replacedToken;
+  String? replacementToken;
   dio.interceptors.add(
     QueuedInterceptorsWrapper(
       onRequest: (options, handler) async {
         try {
+          if (options.uri.origin != Uri.parse(AppEnv.apiBaseUrl).origin &&
+              options.uri.origin !=
+                  Uri.parse(AppEnv.analysisApiBaseUrl).origin) {
+            throw StateError("Unexpected API origin");
+          }
           final token = await storage.readToken();
           if (token != null && token.isNotEmpty) {
             options.headers["Authorization"] = "Bearer $token";
@@ -76,9 +88,24 @@ final dioProvider = Provider<Dio>((ref) {
               ?.toString()
               .replaceFirst("Bearer ", "");
           var token = await storage.readToken();
-          // A queued request may already have refreshed the token.
-          if (token == null || token == sentToken) {
-            token = await refreshAccessToken();
+          // A queued request can reuse the result of its own refresh, never a
+          // different user's credentials after logout or an account switch.
+          if (sentToken == null ||
+              token == null ||
+              (token != sentToken &&
+                  (sentToken != replacedToken || token != replacementToken))) {
+            handler.next(error);
+            return;
+          }
+          if (token == sentToken) {
+            final grant = await storage.readRefreshToken();
+            token = await refreshAccessToken(grant);
+            if (grant != await storage.readRefreshToken()) {
+              handler.next(error);
+              return;
+            }
+            replacedToken = sentToken;
+            replacementToken = token;
           }
 
           if (token == null) {
@@ -107,5 +134,14 @@ final dioProvider = Provider<Dio>((ref) {
 });
 
 final detectServiceProvider = Provider<DetectService>((ref) {
-  return DetectService();
+  final api = ref.watch(dioProvider);
+  return DetectService(
+    dio: api.clone(
+      options: api.options.copyWith(
+        baseUrl: AppEnv.analysisApiBaseUrl,
+        receiveTimeout: const Duration(seconds: 190),
+        sendTimeout: const Duration(seconds: 60),
+      ),
+    ),
+  );
 });

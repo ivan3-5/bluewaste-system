@@ -1,3 +1,4 @@
+import { checkUpload, decodeImage, readUploadForm } from "@/lib/upload-guard";
 import { NextRequest } from "next/server";
 import { uploadToCloudinary } from "@/lib/cloudinary";
 import { corsEmptyResponse, corsResponse } from "@/lib/cors";
@@ -9,8 +10,11 @@ export async function OPTIONS() {
 }
 
 export async function POST(request: NextRequest) {
+  const denied = await checkUpload(request, "upload");
+  if (denied) return denied;
   try {
-    const formData = await request.formData();
+    const formData = await readUploadForm(request);
+    if (!(formData instanceof FormData)) return formData;
     const file = formData.get("image") || formData.get("file");
 
     if (!(file instanceof File)) {
@@ -20,7 +24,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const buffer = Buffer.from(await file.arrayBuffer());
+    const buffer = await decodeImage(file, 5 * 1024 * 1024);
+    if (!buffer) return corsResponse({ message: "Invalid or oversized image." }, { status: 400 });
     const uploaded = await uploadToCloudinary(buffer);
 
     return corsResponse({ imageUrl: uploaded.secureUrl });

@@ -1,3 +1,4 @@
+import { checkUpload, decodeImage, readUploadForm } from "@/lib/upload-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { classifyYoloPayload, inferWasteCategory } from "@/lib/waste-classification";
 import { requestYoloPayload, YoloRequestError } from "@/lib/ai/yolo";
@@ -134,10 +135,12 @@ function normalizeDecision(payload: unknown): AnalyzeDecision {
 }
 
 export async function POST(request: NextRequest) {
+  const denied = await checkUpload(request, "legacy");
+  if (denied) return denied;
   try {
     const providerSetting = process.env.USE_GEMINI?.trim().toLowerCase() || "false";
     if (providerSetting !== "true" && providerSetting !== "false") {
-      return toJsonError(500, "Server misconfiguration: USE_GEMINI must be true or false");
+      return toJsonError(500, "Analysis service unavailable.");
     }
     const rawApiBase =
       process.env.BACKEND_API_URL ||
@@ -150,7 +153,8 @@ export async function POST(request: NextRequest) {
     }
 
     const apiBaseUrl = normalizeBaseApiUrl(rawApiBase);
-    const formData = await request.formData();
+    const formData = await readUploadForm(request);
+    if (!(formData instanceof FormData)) return formData;
 
     const image = formData.get("image");
     if (!(image instanceof File)) {
@@ -165,12 +169,13 @@ export async function POST(request: NextRequest) {
       return toJsonError(400, "Image must be 8MB or smaller");
     }
 
-    const imageBuffer = Buffer.from(await image.arrayBuffer());
+    const imageBuffer = await decodeImage(image, MAX_FILE_SIZE_BYTES);
+    if (!imageBuffer) return NextResponse.json({ message: "Invalid image content." }, { status: 400 });
 
     let raw: unknown;
     let providerModel: string;
     if (providerSetting === "true") {
-      if (!process.env.GEMINI_API_KEY) return toJsonError(500, "Server misconfiguration: GEMINI_API_KEY is not set");
+      if (!process.env.GEMINI_API_KEY) return toJsonError(500, "Analysis service unavailable.");
       const mimeType = image.type === "image/png" ? "image/png" : image.type === "image/webp" ? "image/webp" : "image/jpeg";
       const response = await analyzeImageWithGemini(imageBuffer, mimeType);
       const validation = validateGeminiResult(response.result);
@@ -256,7 +261,7 @@ export async function POST(request: NextRequest) {
       const uploadBody = new FormData();
       uploadBody.append(
         "image",
-        new Blob([imageBuffer], { type: image.type }),
+        new Blob([new Uint8Array(imageBuffer)], { type: image.type }),
         image.name,
       );
 
@@ -331,7 +336,6 @@ export async function POST(request: NextRequest) {
       report: savedReport,
     });
   } catch (error: unknown) {
-    console.error("[AI] Legacy analysis failed:", error);
     if (error instanceof YoloRequestError) return toJsonError(error.status, error.message);
     const errMsg =
       error instanceof Error ? error.message : String(error || "Unknown error");
@@ -346,7 +350,7 @@ export async function POST(request: NextRequest) {
       isNetworkError ? 503 : 500,
       isNetworkError
         ? "Photo detection service is currently unreachable or restarting"
-        : `Unexpected error while analyzing image: ${errMsg}`,
+        : "Photo analysis failed.",
       isNetworkError
         ? "The server may be waking up from sleep or restarting after a timeout. Please wait 30 seconds and try again."
         : undefined,

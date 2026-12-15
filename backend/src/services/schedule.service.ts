@@ -860,22 +860,15 @@ export class ScheduleService {
     const now = new Date();
     const schedules = await prisma.cleanupSchedule.findMany({
       where: {
+        archivedAt: null,
         OR: [
           { status: "UPCOMING", scheduledAt: { gte: now } },
           { status: "ONGOING" },
         ],
       },
-      include: {
-        createdBy: {
-          select: { id: true, firstName: true, lastName: true },
-        },
-        workers: {
-          include: {
-            worker: {
-              select: { id: true, firstName: true, lastName: true },
-            },
-          },
-        },
+      select: {
+        id: true, title: true, barangay: true, scheduledAt: true, status: true,
+        createdAt: true, updatedAt: true,
       },
       orderBy: { scheduledAt: "asc" },
       take: 20,
@@ -1011,8 +1004,8 @@ export class ScheduleService {
       latitude: r.latitude,
       longitude: r.longitude,
       address: r.address,
-      reporterId: r.reporterId,
-      reporter: r.reporter
+      reporterId: r.isAnonymous || workerId ? null : r.reporterId,
+      reporter: !r.isAnonymous && !workerId && r.reporter
         ? {
           id: r.reporter.id,
           name: `${r.reporter.firstName} ${r.reporter.lastName}`,

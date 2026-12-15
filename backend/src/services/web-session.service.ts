@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import prisma from "../config/database";
 import { AuthClaims, generateRefreshToken, generateToken } from "../utils/jwt";
 
@@ -20,6 +21,16 @@ export async function createWebSession(userId: string) {
     token: generateToken(userId, session.id),
     refreshToken: generateRefreshToken(userId, session.id),
   };
+}
+
+// Reuse the existing session table. Mobile grants expire after seven days,
+// independent of the shorter, activity-based browser deadline.
+export async function createMobileSession(userId: string) {
+  const id = "mobile:" + randomUUID();
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  await prisma.webSession.deleteMany({ where: { expiresAt: { lte: new Date() } } });
+  await prisma.webSession.create({ data: { id, userId, expiresAt } });
+  return { token: generateToken(userId, id), refreshToken: generateRefreshToken(userId, id) };
 }
 
 export async function getActiveWebSession({ userId, sessionId }: AuthClaims) {

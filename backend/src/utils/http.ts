@@ -73,6 +73,10 @@ export function handleControllerError(
     return sendError(res, 409, message, "SCHEDULE_STATUS_CONFLICT");
   }
 
+  if (message === "Invalid image type" || message === "No files uploaded") {
+    return sendError(res, 400, message, "UPLOAD_VALIDATION");
+  }
+
   // 400 Bad Request mappings
   if (message === "Invalid YOLO report severity.") return sendError(res, 400, message, "INVALID_YOLO_SEVERITY");
   if (message === "Report is marked as spam") return sendError(res, 400, message, "REPORT_SPAM");

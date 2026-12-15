@@ -11,7 +11,6 @@ export interface WebSessionResponse extends SessionTiming {
   sessionId: string;
   user: User;
   token: string;
-  refreshToken: string;
 }
 
 export interface WebSession extends Omit<WebSessionResponse, "serverTime"> {
@@ -33,8 +32,13 @@ export function readWebSession(): WebSession | null {
     if (!id || localStorage.getItem(sessionEndKey(id))) return null;
     const raw = localStorage.getItem(sessionDataKey(id));
     const session: WebSession | null = raw ? JSON.parse(raw) : null;
-    return session?.sessionId === id && session.user?.id && session.token && session.refreshToken &&
-      Number.isFinite(session.expiresAt) && Number.isFinite(session.idleUntil) ? session : null;
+    if (!session || session.sessionId !== id || !session.user?.id || !session.token ||
+        !Number.isFinite(session.expiresAt) || !Number.isFinite(session.idleUntil)) return null;
+    if ("refreshToken" in session) {
+      delete session.refreshToken;
+      localStorage.setItem(sessionDataKey(id), JSON.stringify(session));
+    }
+    return session;
   } catch {
     return null;
   }
