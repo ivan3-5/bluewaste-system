@@ -32,6 +32,13 @@ android {
 
     buildTypes {
         release {
+            // Flutter defaults to all three plugin ABIs even for an ARM64-only
+            // engine. Keep plugin and engine ABIs aligned for this build.
+            if (project.findProperty("target-platform") == "android-arm64" &&
+                project.findProperty("split-per-abi") != "true") {
+                ndk.abiFilters.clear()
+                ndk.abiFilters.add("arm64-v8a")
+            }
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")

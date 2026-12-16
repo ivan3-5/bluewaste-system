@@ -834,9 +834,10 @@ export default function MapView({
           // 2. Multi-report Group:
           // A. Draw inter-report dashed connector lines with distance badges
           if (connectionsLayer && group.pairwiseDistances.length > 0) {
+            const members = new Map(group.reports.map(report => [report.id, report]));
             group.pairwiseDistances.forEach((pair) => {
-              const repA = group.reports.find((r) => r.id === pair.fromId);
-              const repB = group.reports.find((r) => r.id === pair.toId);
+              const repA = members.get(pair.fromId);
+              const repB = members.get(pair.toId);
               if (repA && repB) {
                 const line = L.polyline(
                   [

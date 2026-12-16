@@ -154,6 +154,26 @@ async function run() {
   assert.equal(group.status, "VERIFIED");
   assert.equal(group.isResolved, false);
   console.log("PASS legacy spam, manual crew, schedule start and mixed cancellation");
+
+  await db.reportingZone.create({ data: { name: "Local coast", createdById: admin.id,
+    coordinates: [{lat:7,lng:125}, {lat:8,lng:125}, {lat:8,lng:126}, {lat:7,lng:126}] } });
+  const payload = { ...base, address: "Test coast", isAnonymous: true, clientSubmissionId: randomUUID() };
+  const submit = (changes = {}, owner = citizen) => api(owner, "post", "/reports").send({ ...payload, ...changes });
+  const attempts = await Promise.all([submit().expect(201), submit().expect(201), submit().expect(201)]);
+  const id = attempts[0].body.id;
+  assert.ok(id && attempts.every(r => r.body.id === id));
+  assert.equal(await db.statusHistory.count({ where: { reportId: id } }), 1);
+  assert.equal(await db.notification.count({ where: { userId: citizen.id, reportId: id } }), 1);
+  await submit({ title: "Changed submission" }).expect(409);
+  await submit({ clientSubmissionId: "invalid" }).expect(400);
+  assert.notEqual((await submit({ clientSubmissionId: randomUUID() }).expect(201)).body.id, id);
+  const other = await db.user.create({ data: { email: "other@example.test", role: "CITIZEN",
+    password: "disabled", firstName: "Another", lastName: "Citizen" } });
+  await db.webSession.create({ data: { id: other.id, userId: other.id, expiresAt: new Date(Date.now() + 600_000) } });
+  assert.notEqual((await submit({}, other).expect(201)).body.id, id);
+  await db.report.update({ where: { id }, data: { isDeleted: true } });
+  await submit().expect(409);
+  console.log("PASS concurrent submissions, anonymous ownership, key conflicts and deleted reports");
 }
 
 run().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => db.$disconnect());

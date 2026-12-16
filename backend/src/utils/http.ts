@@ -1,6 +1,7 @@
 import { Response } from "express";
 import { logger } from "./logger";
 
+export const SUBMISSION_CONFLICT = "This submission ID already belongs to a different or removed report.";
 export const CLEANUP_PROOF_REQUIRED = "Upload at least one cleanup proof photo before marking this task as cleaned.";
 export const CLEANED_TASK_LOCKED = "Completed cleanup records are locked.";
 export const CLEANUP_TASK_NOT_IN_PROGRESS = "This task is no longer in progress.";
@@ -57,6 +58,7 @@ export function handleControllerError(
   }
 
   // 409 Conflict mappings
+  if (message === SUBMISSION_CONFLICT) return sendError(res, 409, message, "SUBMISSION_CONFLICT");
   if (message === CLEANUP_PROOF_REQUIRED) return sendError(res, 409, message, "CLEANUP_PROOF_REQUIRED");
   if (message === CLEANED_TASK_LOCKED) return sendError(res, 409, message, "CLEANED_TASK_LOCKED");
   if (message === CLEANUP_TASK_NOT_IN_PROGRESS) return sendError(res, 409, message, "CLEANUP_TASK_NOT_IN_PROGRESS");

@@ -98,6 +98,9 @@ type DashboardMonthlyTrendRow = {
   inProgressCount: bigint | number;
   cleanedCount: bigint | number;
   totalCount: bigint | number;
+  low: bigint;
+  medium: bigint;
+  high: bigint;
 };
 
 export type MonthlyTrendPoint = {
@@ -553,8 +556,14 @@ export async function getDashboardTrend(days = 30) {
 export async function getDashboardMonthlyTrend(
   range: DashboardRange | "12months" | DashboardPeriod = "thisYear",
 ): Promise<MonthlyTrendPoint[]> {
-  await requireAdmin();
   const period = typeof range === "string" ? getDashboardPeriod(range) : range;
+  return (await getDashboardCharts(period)).trend;
+}
+
+// Both charts describe the same Manila date buckets. Aggregate the grades
+// alongside the trend so there is one scan and one consistent snapshot.
+export async function getDashboardCharts(period: DashboardPeriod) {
+  await requireAdmin();
   const step = period.bucket === "day" ? "1 day" : "1 month";
   const rows = await prisma.$queryRaw<DashboardMonthlyTrendRow[]>`
     WITH buckets AS (
@@ -563,18 +572,33 @@ export async function getDashboardMonthlyTrend(
         DATE_TRUNC(${period.bucket}::text, ${period.endDate}::timestamp - interval '1 day'),
         ${step}::interval
       )::date AS bucket_date
+    ), graded AS (
+      SELECT r."createdAt", r.status,
+        CASE
+          WHEN r.severity = 'SPAM' THEN NULL
+          WHEN r.severity::text = 'LOW' THEN 'LOW'
+          WHEN r.severity::text IN ('MODERATE', 'MEDIUM') THEN 'MEDIUM'
+          WHEN r.severity::text IN ('HIGH', 'CRITICAL') THEN 'HIGH'
+          WHEN r."analysisWasteCount" >= 26 THEN 'HIGH'
+          WHEN r."analysisWasteCount" >= 14 THEN 'MEDIUM'
+          ELSE 'LOW'
+        END AS grade
+      FROM "Report" r
+      WHERE r."isDeleted" = false
+        AND r."isSpam" = false
+        AND r."createdAt" >= ((${period.startDate}::timestamp AT TIME ZONE 'Asia/Manila') AT TIME ZONE 'UTC')
+        AND r."createdAt" < ((${period.endDate}::timestamp AT TIME ZONE 'Asia/Manila') AT TIME ZONE 'UTC')
     ), aggregated AS (
       SELECT
         DATE_TRUNC(${period.bucket}::text, (r."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Manila')::date AS bucket_date,
         COUNT(*) FILTER (WHERE r."status" = 'PENDING')::bigint AS "pendingCount",
         COUNT(*) FILTER (WHERE r."status" = 'IN_PROGRESS')::bigint AS "inProgressCount",
         COUNT(*) FILTER (WHERE r."status" = 'CLEANED')::bigint AS "cleanedCount",
-        COUNT(*)::bigint AS "totalCount"
-      FROM "Report" r
-      WHERE r."isDeleted" = false
-        AND r."isSpam" = false
-        AND r."createdAt" >= ((${period.startDate}::timestamp AT TIME ZONE 'Asia/Manila') AT TIME ZONE 'UTC')
-        AND r."createdAt" < ((${period.endDate}::timestamp AT TIME ZONE 'Asia/Manila') AT TIME ZONE 'UTC')
+        COUNT(*)::bigint AS "totalCount",
+        COUNT(*) FILTER (WHERE grade = 'LOW') AS low,
+        COUNT(*) FILTER (WHERE grade = 'MEDIUM') AS medium,
+        COUNT(*) FILTER (WHERE grade = 'HIGH') AS high
+      FROM graded r
       GROUP BY 1
     )
     SELECT
@@ -587,13 +611,14 @@ export async function getDashboardMonthlyTrend(
       COALESCE(a."pendingCount", 0)::bigint AS "pendingCount",
       COALESCE(a."inProgressCount", 0)::bigint AS "inProgressCount",
       COALESCE(a."cleanedCount", 0)::bigint AS "cleanedCount",
-      COALESCE(a."totalCount", 0)::bigint AS "totalCount"
+      COALESCE(a."totalCount", 0)::bigint AS "totalCount",
+      COALESCE(a.low, 0) AS low, COALESCE(a.medium, 0) AS medium, COALESCE(a.high, 0) AS high
     FROM buckets b
     LEFT JOIN aggregated a ON a.bucket_date = b.bucket_date
     ORDER BY b.bucket_date ASC
   `;
 
-  return rows.map((row) => ({
+  const trend = rows.map((row) => ({
     monthDate:
       row.month_date instanceof Date
         ? row.month_date.toISOString()
@@ -608,6 +633,13 @@ export async function getDashboardMonthlyTrend(
     cleanedCount: toNumber(row.cleanedCount),
     totalCount: toNumber(row.totalCount),
   }));
+  const sum = (key: "low" | "medium" | "high") => rows.reduce((n, row) => n + toNumber(row[key]), 0);
+  const severities = severityPoints([
+    { severity: "LOW", label: "Low", count: sum("low") },
+    { severity: "MEDIUM", label: "Medium", count: sum("medium") },
+    { severity: "HIGH", label: "High", count: sum("high") },
+  ]);
+  return { trend, severities };
 }
 
 export async function getDashboardCategoryDistribution(period?: DashboardPeriod) {
@@ -729,6 +761,10 @@ export async function getDashboardSeverityDistribution(
         ORDER BY base.sort_order ASC
       `;
 
+  return severityPoints(rows);
+}
+
+function severityPoints(rows: DashboardSeverityRow[]): DashboardSeverityPoint[] {
   const total = rows.reduce((sum, row) => sum + toNumber(row.count), 0);
 
   return rows.map((row) => {

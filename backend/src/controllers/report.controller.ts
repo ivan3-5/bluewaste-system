@@ -207,10 +207,10 @@ export class ReportController {
         radius?: string;
         hasCleanupSchedule?: string;
       };
-      const result = await ReportGeoService.getRadiusGroupedReports(query as any);
+      const admin = req.user?.role === "LGU_ADMIN";
+      const result = await ReportGeoService.getRadiusGroupedReports(query, admin);
       res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
       res.setHeader("Pragma", "no-cache");
-      const admin = req.user?.role === "LGU_ADMIN";
       res.json({
         ...result,
         groups: result.groups.map(group => admin ? {

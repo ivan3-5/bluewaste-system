@@ -1,4 +1,6 @@
 import "server-only";
+import { Ratelimit } from "@upstash/ratelimit";
+import { Redis } from "@upstash/redis";
 import jwt from "jsonwebtoken";
 import sharp from "sharp";
 import { NextRequest, NextResponse } from "next/server";
@@ -7,16 +9,48 @@ import { resolveSession } from "./server-session";
 const MAX_BODY_BYTES = 11 * 1024 * 1024;
 const windows = new Map<string, { count: number; reset: number }>();
 
-function limited(key: string) {
+let distributed: Ratelimit | undefined;
+let warnAfter = 0;
+
+// All Next upload and inference endpoints share one allowance per verified
+// user. Keep this namespace separate from the Express per-IP quotas.
+async function retryAfter(key: string): Promise<number> {
+  const url = process.env.UPSTASH_REDIS_REST_URL;
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (url && token && process.env.NODE_ENV !== "test") {
+    try {
+      distributed ??= new Ratelimit({
+        redis: new Redis({ url, token }),
+        limiter: Ratelimit.slidingWindow(20, "60 s"),
+        prefix: "bluewaste:rl:next-upload",
+        timeout: 1500,
+        analytics: false,
+      });
+      const result = await distributed.limit(key);
+      if (result.reason !== "timeout") {
+        return result.success ? 0 : Math.max(1, Math.ceil((result.reset - Date.now()) / 1000));
+      }
+    } catch { /* Use the process-local allowance below. */ }
+    if (Date.now() >= warnAfter) {
+      warnAfter = Date.now() + 60000;
+      console.warn("Shared upload limiter unavailable, using local limits");
+    }
+  }
+  return localRetryAfter(key);
+}
+
+function localRetryAfter(key: string) {
   const now = Date.now();
   const current = windows.get(key);
-  if (current && current.reset > now) return ++current.count > 20;
+  if (current && current.reset > now) {
+    return ++current.count > 20 ? Math.ceil((current.reset - now) / 1000) : 0;
+  }
   if (windows.size >= 10000) {
     for (const [id, window] of windows) if (window.reset <= now) windows.delete(id);
-    if (windows.size >= 10000) return true;
+    if (windows.size >= 10000) return 60;
   }
   windows.set(key, { count: 1, reset: now + 60000 });
-  return false;
+  return 0;
 }
 
 function isAnalysisService(token?: string) {
@@ -44,7 +78,13 @@ export async function checkUpload(request: NextRequest, route: "analysis" | "leg
   if (user.mustChangePassword || (route !== "upload" && user.role !== "CITIZEN")) {
     return fail(403, "Insufficient permissions.");
   }
-  if (limited(user.id)) return fail(429, "Too many uploads. Please wait a minute.");
+  const wait = await retryAfter(user.id);
+  if (wait) {
+    const response = fail(429, "Too many uploads. Please try again later.");
+    response.headers.set("Retry-After", String(wait));
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  }
   return null;
 }
 

@@ -605,7 +605,8 @@ class OfflineService {
           ReportRecord? remote;
           // 1. Make sure the report exists on the server.
           if (current.remoteReportId == null) {
-            remote = current.maybeCreated
+            // Only pre-Phase 4 entries lack a server-enforced submission key.
+            remote = current.maybeCreated && current.data["clientSubmissionId"] == null
                 ? await _findExistingReport(current)
                 : null;
             final id =
@@ -690,8 +691,9 @@ class OfflineService {
           debugPrint("[OfflineService] Failed to sync ${current.id}: $e");
           lastError = e.message;
           final offline = e.isTimeoutOrNetworkError || e.statusCode == 401;
+          final throttled = e.statusCode == 429;
           networkUnavailable = e.isTimeoutOrNetworkError;
-          final attempts = offline ? current.attempts : current.attempts + 1;
+          final attempts = offline || throttled ? current.attempts : current.attempts + 1;
           final giveUp = !_isTransient(e) || attempts >= _maxAttempts;
           await _save(
             current.copyWith(
@@ -705,7 +707,7 @@ class OfflineService {
             ),
           );
           // Offline again or signed out: the rest would fail the same way.
-          if (offline) break;
+          if (offline || throttled) break;
         } catch (e) {
           debugPrint("[OfflineService] Failed to sync ${current.id}: $e");
           lastError = e.toString();

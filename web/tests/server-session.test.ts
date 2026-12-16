@@ -130,6 +130,8 @@ describe("upload permissions", () => {
     expect((await checkUpload(request(token), "analysis"))?.status).toBe(403);
     mock.session.mockResolvedValue({ user: { id: "citizen", role: "CITIZEN" } });
     for (let i = 0; i < 20; i++) expect(await checkUpload(request(token), "analysis")).toBeNull();
-    expect((await checkUpload(request(token), "upload"))?.status).toBe(429);
+    const blocked = await checkUpload(request(token), "upload");
+    expect(blocked?.status).toBe(429);
+    expect(Number(blocked?.headers.get("Retry-After"))).toBeGreaterThan(0);
   });
 });

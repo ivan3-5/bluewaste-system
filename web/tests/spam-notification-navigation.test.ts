@@ -260,12 +260,9 @@ describe("Spam Notification Identification and Navigation", () => {
     });
 
     it("includes spam reports in noWasteCount in /api/dashboard/stats", async () => {
-      vi.mocked(prisma.report.count)
-        .mockResolvedValueOnce(6) // totalReports
-        .mockResolvedValueOnce(5) // withWasteCount
-        .mockResolvedValueOnce(1) // noWasteCount (spam included)
-        .mockResolvedValueOnce(0) // pendingCount
-        .mockResolvedValueOnce(3); // resolvedCount
+      vi.mocked(prisma.$queryRaw).mockClear().mockResolvedValueOnce([{
+        totalReports: 6n, withWasteCount: 5n, noWasteCount: 1n, pendingCount: 0n, resolvedCount: 3n,
+      }]);
 
       const response = await getStatsRoute();
       const json = await response.json();
@@ -278,18 +275,10 @@ describe("Spam Notification Identification and Navigation", () => {
         resolvedCount: 3,
       });
 
-      // Verify noWasteCount query includes isSpam: true condition
-      expect(prisma.report.count).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            isDeleted: false,
-            OR: expect.arrayContaining([
-              expect.objectContaining({ isSpam: true }),
-            ]),
-          }),
-        }),
-      );
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      const sql = (vi.mocked(prisma.$queryRaw).mock.calls[0][0] as TemplateStringsArray).join("");
+      expect(sql).toContain(`WHERE "isSpam" OR category = 'no_waste'`);
+      expect(sql).toContain('WHERE NOT "isDeleted"');
     });
   });
 });
-

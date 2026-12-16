@@ -116,6 +116,30 @@ describe("report photos", () => {
     expect(CloudinaryService.deleteImage).toHaveBeenCalledWith("photo");
   });
 
+  it("skips redundant analysis for a graded mobile submission", async () => {
+    prismaMock.reportImage.count.mockResolvedValue(0);
+    prismaMock.report.findUnique.mockResolvedValue({
+      reporterId: "citizen", status: "PENDING", analyzedAt: new Date(), analysisWasteCount: 0,
+    } as never);
+    await ReportImageService.addImagesToReport("report", [file], { id: "citizen", role: "CITIZEN" });
+    expect(ReportAnalysisService.analyzeReport).not.toHaveBeenCalled();
+  });
+
+  it("keeps a committed photo when serverless analysis fails", async () => {
+    vi.stubEnv("VERCEL", "1");
+    try {
+      prismaMock.reportImage.count.mockResolvedValue(0);
+      prismaMock.reportImage.create.mockResolvedValue({ id: "stored" } as never);
+      prismaMock.report.findUnique.mockResolvedValue({ reporterId: "citizen", status: "PENDING" } as never);
+      vi.mocked(ReportAnalysisService.analyzeReport).mockRejectedValueOnce(new Error("service failure"));
+      const images = await ReportImageService.addImagesToReport("report", [file], { id: "citizen", role: "CITIZEN" });
+      expect(images).toEqual([{ id: "stored" }]);
+      expect(CloudinaryService.deleteImage).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("starts analysis for the primary report photo", async () => {
     prismaMock.reportImage.count.mockResolvedValue(0);
 

@@ -19,6 +19,17 @@ describe("Frontend geo-grouping library", () => {
     expect(dist).toBeLessThan(40);
   });
 
+  it("preserves seed order, rounded boundary distances and date-line neighbors", () => {
+    const points = [
+      { id: "a", latitude: 0, longitude: 179.99999 },
+      { id: "b", latitude: 0.00045, longitude: 179.99999 },
+      { id: "c", latitude: -0.00001, longitude: -179.99999 },
+      { id: "d", latitude: 0.00046, longitude: 179.99999 },
+    ];
+    const groups = groupReportsByRadius(points.reverse(), 50);
+    expect(groups.map(group => group.reports.map(r => r.id))).toEqual([["a", "b", "c"], ["d"]]);
+  });
+
   it("formats distances cleanly", () => {
     expect(formatDistance(32.456)).toBe("32 m");
     expect(formatDistance(1250)).toBe("1.3 km");

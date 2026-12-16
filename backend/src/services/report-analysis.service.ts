@@ -1,10 +1,11 @@
 import jwt from "jsonwebtoken";
+import { logger } from "../utils/logger";
 import { ReportDedupService } from "./report-dedup.service";
 import prisma from "../config/database";
 import { WasteCategory, AnalysisStatus } from "@prisma/client";
 import { NotificationService } from "./notification.service";
 import { env } from "../config/env";
-import { requestYolo } from "../utils/yolo-client";
+import { requestYolo, YoloRequestError } from "../utils/yolo-client";
 import { formatWasteAnalysis, parseYoloSeverity, severityFromWasteCount } from "../utils/severity";
 
 interface YoloLabel {
@@ -45,12 +46,37 @@ function normalizeImageContentType(value: string | null) {
   return normalized || "image/jpeg";
 }
 
+const maxImageBytes = 10 * 1024 * 1024;
+
+async function fetchAnalysisImage(imageUrl: string, deadline: AbortSignal) {
+  const response = await fetch(imageUrl, {
+    signal: AbortSignal.any([deadline, AbortSignal.timeout(15_000)]),
+  });
+  if (!response.ok || !response.body || Number(response.headers.get("content-length")) > maxImageBytes) {
+    await response.body?.cancel();
+    throw new Error("Analysis image unavailable or too large");
+  }
+  const contentType = normalizeImageContentType(response.headers.get("content-type"));
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxImageBytes) {
+      await reader.cancel();
+      throw new Error("Analysis image too large");
+    }
+    chunks.push(value);
+  }
+  if (!size) throw new Error("Empty analysis image");
+  return { contentType, imageBuffer: Buffer.concat(chunks, size) };
+}
+
 export class ReportAnalysisService {
-  private static async requestGeminiAnalysis(imageUrl: string, latitude: number, longitude: number) {
-    const imageResponse = await fetch(imageUrl);
-    if (!imageResponse.ok) throw new Error("Failed to fetch report image for analysis");
-    const contentType = normalizeImageContentType(imageResponse.headers.get("content-type"));
-    const imageBuffer = Buffer.from(await imageResponse.arrayBuffer());
+  private static async requestGeminiAnalysis(imageUrl: string, latitude: number, longitude: number, signal: AbortSignal) {
+    const { contentType, imageBuffer } = await fetchAnalysisImage(imageUrl, signal);
     const form = new FormData();
     form.append("image", new Blob([new Uint8Array(imageBuffer)], { type: contentType }), "image");
     form.append("latitude", String(latitude));
@@ -61,7 +87,7 @@ export class ReportAnalysisService {
     });
     const response = await fetch(endpoint, {
       method: "POST", headers: { Authorization: "Bearer " + grant }, redirect: "error",
-      body: form, signal: AbortSignal.timeout(120_000),
+      body: form, signal,
     });
     if (!response.ok) throw new Error(`Web analysis service failed (${response.status})`);
     const result: unknown = await response.json();
@@ -88,20 +114,13 @@ export class ReportAnalysisService {
     };
   }
 
-  private static async requestYoloAnalysis(imageUrl: string) {
-    // ── 1. Fetch the image ──────────────────────────────────────────────────
-    const imageResponse = await fetch(imageUrl, { signal: AbortSignal.timeout(15_000) });
-    if (!imageResponse.ok) {
-      throw new Error("Failed to fetch report image for analysis");
-    }
-    const contentType = normalizeImageContentType(
-      imageResponse.headers.get("content-type"),
-    );
-    const imageBuffer = Buffer.from(await imageResponse.arrayBuffer());
+  private static async requestYoloAnalysis(imageUrl: string, signal: AbortSignal) {
+    const { contentType, imageBuffer } = await fetchAnalysisImage(imageUrl, signal);
     const raw = await requestYolo(
       env.YOLO_API_URL,
       { bytes: imageBuffer, mimeType: contentType, filename: "image" },
       process.env.HF_TOKEN,
+      signal,
     );
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
       throw new Error("YOLO returned an invalid response");
@@ -172,16 +191,27 @@ export class ReportAnalysisService {
       report.images && report.images.length > 0 ? report.images[0] : null;
     if (!firstImage) return report;
 
+    // Leave room for photo storage and the transaction within the Vercel function budget.
+    const signal = AbortSignal.timeout(process.env.VERCEL ? 25_000 : 120_000);
+    const started = performance.now();
+    const provider = env.USE_GEMINI ? "gemini" : "yolo";
     let analysis;
     try {
       analysis = env.USE_GEMINI
-        ? await this.requestGeminiAnalysis(firstImage.imageUrl, report.latitude, report.longitude)
-        : await this.requestYoloAnalysis(firstImage.imageUrl);
+        ? await this.requestGeminiAnalysis(firstImage.imageUrl, report.latitude, report.longitude, signal)
+        : await this.requestYoloAnalysis(firstImage.imageUrl, signal);
     } catch (error) {
-      console.warn("Analysis failed for report", reportId, error);
+      logger.warn({
+        event: "report_analysis_failed", reportId, provider,
+        timeout: signal.aborted || (error instanceof Error && error.name === "TimeoutError") ||
+          (error instanceof YoloRequestError && error.failure === "timeout"),
+        durationMs: Math.round(performance.now() - started),
+      }, "Analysis unavailable, keeping report for review");
       return report;
     }
 
+    logger.info({ event: "report_analysis_received", reportId, provider,
+      durationMs: Math.round(performance.now() - started) }, "Received report analysis");
     const labels = Array.isArray(analysis.labels) ? analysis.labels : [];
 
     // Decide category / spam based on analysis result
@@ -251,11 +281,7 @@ export class ReportAnalysisService {
           reportId,
         });
       } catch (error) {
-        console.warn(
-          "Failed to notify reporter after analysis",
-          reportId,
-          error,
-        );
+        logger.warn({ event: "analysis_notification_failed", reportId }, "Analysis notification failed");
       }
     }
 
@@ -263,7 +289,9 @@ export class ReportAnalysisService {
     try {
       const { GeoCache } = await import("../utils/geo-cache");
       await GeoCache.invalidateAll();
-    } catch {}
+    } catch {
+      logger.warn({ event: "analysis_cache_invalidation_failed", reportId }, "Map cache invalidation failed");
+    }
 
     return updated;
   }

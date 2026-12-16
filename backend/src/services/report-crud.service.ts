@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { logger } from "../utils/logger";
 import prisma from "../config/database";
 import { assignedWorkerFilter } from "./report-assignment";
 import { ImageType, ReportStatus, WasteCategory, Prisma, Role, NotificationType, Severity, AnalysisStatus } from "@prisma/client";
@@ -10,7 +12,7 @@ import { ReportSpamService } from "./report-spam.service";
 import { ReportDedupService } from "./report-dedup.service";
 import { ReportingZoneService, OUTSIDE_ZONE_MESSAGE } from "./reportingZone.service";
 import { ScheduleService } from "./schedule.service";
-import { CLEANED_TASK_LOCKED, CLEANUP_PROOF_REQUIRED, CLEANUP_TASK_NOT_IN_PROGRESS, REPORT_SCHEDULE_REQUIRED, SCHEDULE_CREW_REQUIRED } from "../utils/http";
+import { SUBMISSION_CONFLICT, CLEANED_TASK_LOCKED, CLEANUP_PROOF_REQUIRED, CLEANUP_TASK_NOT_IN_PROGRESS, REPORT_SCHEDULE_REQUIRED, SCHEDULE_CREW_REQUIRED } from "../utils/http";
 import { ActivityLogService, formatActorName } from "./activity-log.service";
 
 const crewDetails = {
@@ -94,8 +96,23 @@ export function sanitizeReportForPrivacy<T extends Record<string, any>>(
   return sanitized as T;
 }
 
+// An owner-scoped UUIDv8 lets the existing primary key serialize simultaneous retries.
+function submissionReportId(owner: string, key: string) {
+  const bytes = createHash("sha256").update("bluewaste/report/" + owner + "/" + key.toLowerCase()).digest();
+  bytes[6] = (bytes[6] & 15) | 128;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = bytes.toString("hex", 0, 16);
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
+const submissionDetails = {
+  reporter: { select: { id: true, firstName: true, lastName: true, email: true } },
+  images: true,
+} as const;
+
 export class ReportCrudService {
   static async create(data: {
+    clientSubmissionId?: string;
     title: string;
     description: string;
     category: WasteCategory;
@@ -146,30 +163,34 @@ export class ReportCrudService {
       ? formatWasteAnalysis(resolvedSeverity ?? null)
       : data.aiReason;
 
-    const report = await prisma.$transaction(async (tx) => {
-      let resolvedAddress = data.address?.trim() || null;
-      if (!resolvedAddress || resolvedAddress.toLowerCase().startsWith("waste report")) {
-        try {
-          const geoRes = await fetch(
-            `https://nominatim.openstreetmap.org/reverse?format=json&lat=${data.latitude}&lon=${data.longitude}&zoom=18&addressdetails=1`,
-            {
-              headers: { "User-Agent": "BlueWaste-System/1.0" },
-              signal: AbortSignal.timeout(3000),
-            }
-          );
-          if (geoRes.ok) {
-            const geoData = (await geoRes.json()) as any;
-            if (geoData?.display_name) {
-              resolvedAddress = geoData.display_name;
-            }
+    const id = data.clientSubmissionId && data.reporterId
+      ? submissionReportId(data.reporterId, data.clientSubmissionId) : undefined;
+    // Never hold a database connection while waiting for the geocoder.
+    let resolvedAddress = data.address?.trim() || null;
+    if (!resolvedAddress || resolvedAddress.toLowerCase().startsWith("waste report")) {
+      try {
+        const geoRes = await fetch(
+          `https://nominatim.openstreetmap.org/reverse?format=json&lat=${data.latitude}&lon=${data.longitude}&zoom=18&addressdetails=1`,
+          {
+            headers: { "User-Agent": "BlueWaste-System/1.0" },
+            signal: AbortSignal.timeout(3000),
           }
-        } catch {
-          // fallback to null if geocoding fails or times out
+        );
+        if (geoRes.ok) {
+          const geoData = (await geoRes.json()) as any;
+          if (geoData?.display_name) {
+            resolvedAddress = geoData.display_name;
+          }
         }
+      } catch {
+        // fallback to null if geocoding fails or times out
       }
+    }
 
+    const insert = () => prisma.$transaction(async (tx) => {
       const created = await tx.report.create({
         data: {
+          ...(id && { id }),
           title: data.title,
           description: data.description?.trim() ?? "",
           category,
@@ -193,12 +214,7 @@ export class ReportCrudService {
           ...(data.aiGeminiMs != null && { aiGeminiMs: data.aiGeminiMs }),
           reporterId: data.reporterId ?? null,
         },
-        include: {
-          reporter: {
-            select: { id: true, firstName: true, lastName: true, email: true },
-          },
-          images: true,
-        },
+        include: submissionDetails,
       });
 
       if (data.reporterId) {
@@ -241,6 +257,23 @@ export class ReportCrudService {
       return created;
     });
 
+    let report;
+    try {
+      report = await insert();
+    } catch (error) {
+      if (!id || !(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
+      const existing = await prisma.report.findUnique({ where: { id }, include: submissionDetails });
+      if (!existing) throw error;
+      if (existing.isDeleted || existing.reporterId !== data.reporterId ||
+          existing.latitude !== data.latitude || existing.longitude !== data.longitude ||
+          existing.title !== data.title || existing.description !== (data.description?.trim() ?? "") ||
+          existing.isAnonymous !== Boolean(data.isAnonymous)) {
+        throw new Error(SUBMISSION_CONFLICT);
+      }
+      logger.info({ event: "report_replayed" }, "Recovered a report submission");
+      return existing;
+    }
+
     try {
       if (isSpam) {
         await NotificationService.notifyAdmins(
@@ -278,7 +311,7 @@ export class ReportCrudService {
         }
       }
     } catch (error) {
-      console.warn("Failed to notify admins/reporter for new report:", report.id, error);
+      logger.warn({ event: "report_notification_failed", reportId: report.id }, "Report saved but notification failed");
     }
 
     await GeoCache.invalidateAll();

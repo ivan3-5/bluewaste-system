@@ -18,6 +18,7 @@ import "../data/offline_service.dart";
 import "../data/detect_service.dart";
 import "../data/report_photo_analysis.dart";
 import "../domain/report_models.dart";
+import "../domain/report_location.dart";
 import "widgets/pending_reports_banner.dart";
 import "widgets/report_result_card.dart";
 import "widgets/report_step_indicator.dart";
@@ -253,6 +254,11 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
         desiredAccuracy: LocationAccuracy.high,
         timeLimit: const Duration(seconds: 10),
       );
+      if (!mounted || request != _locationRequest) return;
+      if (!usableReportFix(position.accuracy, position.timestamp, DateTime.now())) {
+        _showMessage('GPS is stale or imprecise. Try again outdoors or use "Mark on Map".');
+        return;
+      }
       final zones = await ReportingZones().load();
       if (!mounted || request != _locationRequest) return;
       final point = LatLng(position.latitude, position.longitude);

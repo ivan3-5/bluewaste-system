@@ -170,7 +170,7 @@ export function ScheduleForm({
     },
     enabled: isOpen,
   });
-  const eligibleReports = eligibleReportsQuery.data ?? [];
+  const eligibleReports = useMemo(() => eligibleReportsQuery.data ?? [], [eligibleReportsQuery.data]);
 
   const reportInList = eligibleReports.find((report) => report.id === initialReportId);
   const initialReportQuery = useQuery({

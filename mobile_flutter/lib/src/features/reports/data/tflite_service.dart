@@ -1,12 +1,13 @@
 import "dart:io";
 import "dart:math";
-import "dart:typed_data";
 
+import "package:flutter/foundation.dart";
 import "package:flutter/services.dart";
 import "package:image/image.dart" as img;
 import "package:tflite_flutter/tflite_flutter.dart";
 
 import "detect_service.dart";
+import "photo_upload.dart";
 import "../domain/report_models.dart";
 
 // ── Custom Marine Debris / Waste Classes (from weights/best.pt - YOLO26-seg) ─
@@ -105,6 +106,32 @@ class _Box {
 }
 
 // ── TFLite service ────────────────────────────────────────────────────────────
+bool supportsWasteModel(List<int> input, List<int> output) {
+  return (listEquals(input, [1, 3, _inputSize, _inputSize]) ||
+          listEquals(input, [1, _inputSize, _inputSize, 3])) &&
+      output.length == 3 && output[0] == 1 &&
+      const [4 + _numCustomWasteClasses, 49, 84].contains(output[1]) &&
+      output[2] == 8400;
+}
+
+Float32List prepareWasteInput((Uint8List, bool) photo) {
+  final decoded = decodePhoto(photo.$1);
+  if (decoded == null) throw const FormatException("Invalid photo");
+  final resized = img.copyResize(decoded, width: _inputSize, height: _inputSize);
+  const pixels = _inputSize * _inputSize;
+  final input = Float32List(3 * pixels);
+  final stride = photo.$2 ? 1 : pixels;
+  var index = 0;
+  for (final pixel in resized) {
+    final offset = photo.$2 ? index * 3 : index;
+    input[offset] = pixel.rNormalized.toDouble();
+    input[offset + stride] = pixel.gNormalized.toDouble();
+    input[offset + 2 * stride] = pixel.bNormalized.toDouble();
+    index++;
+  }
+  return input;
+}
+
 class TFLiteService {
   TFLiteService._();
 
@@ -120,12 +147,16 @@ class TFLiteService {
   // Cached tensor shapes resolved after model load
   bool _isNHWC = true;
   int _numPreds = 8400;
-  int _numAttrs = 49;
+  Future<void>? _loading;
   bool _isCustomModel = true;
 
   /// Loads the TFLite model from assets. Prefers custom best.tflite, falls back to yolov8n.tflite.
-  Future<void> initialize() async {
-    if (_isInitialized) return;
+  Future<void> initialize() {
+    if (_isInitialized) return Future.value();
+    return _loading ??= _load().whenComplete(() => _loading = null);
+  }
+
+  Future<void> _load() async {
     try {
       ByteData modelData;
       try {
@@ -142,163 +173,55 @@ class TFLiteService {
       );
       _interpreter = Interpreter.fromBuffer(buffer);
 
-      // Resolve input layout
-      final inputShape = _interpreter!.getInputTensor(0).shape;
-      _isNHWC = inputShape.length == 4 && inputShape[3] == 3;
-
-      // Resolve output dims
-      final outputShape = _interpreter!.getOutputTensor(0).shape;
-      if (outputShape.length >= 3) {
-        _numAttrs = outputShape[1];
-        _numPreds = outputShape[2];
-        if (_numAttrs == 49) {
-          _isCustomModel = true;
-        } else if (_numAttrs == 84) {
-          _isCustomModel = false;
-        }
+      final input = _interpreter!.getInputTensor(0);
+      final output = _interpreter!.getOutputTensor(0);
+      if (input.type != TensorType.float32 || output.type != TensorType.float32 ||
+          !supportsWasteModel(input.shape, output.shape)) {
+        throw const FormatException("Unsupported waste model tensors");
       }
-
+      _isNHWC = input.shape[3] == 3;
+      _numPreds = output.shape[2];
+      _isCustomModel = output.shape[1] != 84;
       _isInitialized = true;
-    } catch (e) {
-      throw Exception("Failed to load TFLite model: $e");
-    }
-  }
-
-  /// Runs on-device YOLO inference on [imageFile] and returns a [DetectResult].
-  Future<DetectResult> runInference(File imageFile) async {
-    if (!_isInitialized || _interpreter == null) {
-      await initialize();
-    }
-    final interpreter = _interpreter!;
-
-    // ── 1. Load & resize image ─────────────────────────────────────────────
-    final bytes = await imageFile.readAsBytes();
-    final img.Image? decoded = img.decodeImage(bytes);
-    if (decoded == null) return DetectResult.unreachable();
-
-    final resized = img.copyResize(decoded, width: _inputSize, height: _inputSize);
-
-    // ── 2. Build input tensor ──────────────────────────────────────────────
-    final inputBuffer = Float32List(1 * 3 * _inputSize * _inputSize);
-    if (_isNHWC) {
-      // [1, H, W, 3]
-      int idx = 0;
-      for (int y = 0; y < _inputSize; y++) {
-        for (int x = 0; x < _inputSize; x++) {
-          final pixel = resized.getPixel(x, y);
-          inputBuffer[idx++] = pixel.r / 255.0;
-          inputBuffer[idx++] = pixel.g / 255.0;
-          inputBuffer[idx++] = pixel.b / 255.0;
-        }
-      }
-    } else {
-      // [1, 3, H, W] NCHW
-      for (int c = 0; c < 3; c++) {
-        for (int y = 0; y < _inputSize; y++) {
-          for (int x = 0; x < _inputSize; x++) {
-            final pixel = resized.getPixel(x, y);
-            final val = c == 0 ? pixel.r : c == 1 ? pixel.g : pixel.b;
-            inputBuffer[c * _inputSize * _inputSize + y * _inputSize + x] =
-                val / 255.0;
-          }
-        }
-      }
-    }
-
-    // ── 3. Prepare output buffer [1, numAttrs, numPreds] ──────────────────
-    final outputData = List.generate(
-      1,
-      (_) => List.generate(
-        _numAttrs,
-        (_) => List.filled(_numPreds, 0.0),
-      ),
-    );
-
-    // ── 4. Run inference ───────────────────────────────────────────────────
-    final inputTensor = _isNHWC
-        ? _reshapeNHWC(inputBuffer)
-        : _reshapeNCHW(inputBuffer);
-
-    try {
-      interpreter.run(inputTensor, outputData);
     } catch (_) {
-      // Fallback for multi-output models (e.g. segmentation output tensor)
-      final outputs = <int, Object>{0: outputData};
-      final outCount = interpreter.getOutputTensors().length;
-      if (outCount > 1) {
-        for (int i = 1; i < outCount; i++) {
-          final s = interpreter.getOutputTensor(i).shape;
-          if (s.length == 4) {
-            outputs[i] = List.generate(
-              s[0],
-              (_) => List.generate(
-                s[1],
-                (_) => List.generate(
-                  s[2],
-                  (_) => List.filled(s[3], 0.0),
-                ),
-              ),
-            );
-          }
-        }
-      }
-      interpreter.runForMultipleInputs([inputTensor], outputs);
+      _interpreter?.close();
+      _interpreter = null;
+      throw Exception("Failed to load TFLite model");
     }
-
-    // ── 5. Decode + NMS + map to DetectResult ────────────────────────────
-    final boxes = _decodeBoxes(outputData[0]);
-    final kept = _nms(boxes);
-    return _buildDetectResult(kept);
   }
 
-  // ── Tensor reshaping ───────────────────────────────────────────────────────
-
-  List _reshapeNHWC(Float32List buf) {
-    // [1, 640, 640, 3]
-    int idx = 0;
-    return [
-      List.generate(
-        _inputSize,
-        (_) => List.generate(
-          _inputSize,
-          (_) => [buf[idx++], buf[idx++], buf[idx++]],
-        ),
-      )
-    ];
-  }
-
-  List _reshapeNCHW(Float32List buf) {
-    // [1, 3, 640, 640]
-    return [
-      List.generate(
-        3,
-        (c) => List.generate(
-          _inputSize,
-          (y) => List.generate(
-            _inputSize,
-            (x) => buf[c * _inputSize * _inputSize + y * _inputSize + x],
-          ),
-        ),
-      )
-    ];
+  Future<DetectResult> runInference(File imageFile) async {
+    await initialize();
+    final bytes = await readPhoto(imageFile);
+    final input = await compute(prepareWasteInput, (bytes, _isNHWC));
+    final interpreter = _interpreter!;
+    // Avoid nested Dart lists and copying unused segmentation mask outputs.
+    interpreter.runInference([input.buffer]);
+    final output = Float32List.sublistView(interpreter.getOutputTensor(0).data);
+    // Consume this native view synchronously before the next invocation.
+    final boxes = _decodeBoxes(output);
+    return _buildDetectResult(_nms(boxes));
   }
 
   // ── Decode raw YOLO output tensor ─────────────────────────────────────────
 
-  List<_Box> _decodeBoxes(List<List<double>> output) {
+  List<_Box> _decodeBoxes(Float32List output) {
     final boxes = <_Box>[];
-    final classCount = _isCustomModel ? _numCustomWasteClasses : (_numAttrs - 4);
+    final classCount = _isCustomModel ? _numCustomWasteClasses : 80;
 
     for (int i = 0; i < _numPreds; i++) {
-      final cx = output[0][i];
-      final cy = output[1][i];
-      final w = output[2][i];
-      final h = output[3][i];
+      final cx = output[i];
+      final cy = output[_numPreds + i];
+      final w = output[2 * _numPreds + i];
+      final h = output[3 * _numPreds + i];
 
       double bestConf = 0;
       int bestClass = -1;
-      for (int c = 4; c < 4 + classCount && c < _numAttrs; c++) {
-        final score = output[c][i];
+      for (int c = 4; c < 4 + classCount; c++) {
+        final score = output[c * _numPreds + i];
+        if (!score.isFinite || score < 0 || score > 1) {
+          throw const FormatException("Invalid detection confidence");
+        }
         if (score > bestConf) {
           bestConf = score;
           bestClass = c - 4;
@@ -307,6 +230,9 @@ class TFLiteService {
 
       if (bestConf < _confThreshold || bestClass < 0) continue;
 
+      if (!cx.isFinite || !cy.isFinite || !w.isFinite || !h.isFinite || w <= 0 || h <= 0) {
+        throw const FormatException("Invalid detection coordinates");
+      }
       boxes.add(_Box(
         x1: cx - w / 2,
         y1: cy - h / 2,

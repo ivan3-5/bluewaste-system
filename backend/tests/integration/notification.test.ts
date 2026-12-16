@@ -173,10 +173,6 @@ describe("Notification delivery API", () => {
     prismaMock.notificationInbox.findUnique.mockImplementation(async ({ where }) =>
       where.userId === citizenId ? { ...inbox } : null,
     );
-    prismaMock.$transaction.mockImplementation(async (transaction) => {
-      if (typeof transaction !== "function") throw new Error("Expected a snapshot transaction");
-      return transaction(prismaMock);
-    });
     prismaMock.notification.findMany.mockResolvedValue([
       { id: "after-connect", userId: citizenId, createdRevision: 11n },
     ] as never);
@@ -197,7 +193,7 @@ describe("Notification delivery API", () => {
     await request(app).get("/api/v1/notifications/sync?since=10").set("Authorization", makeToken(citizenId))
       .expect(200, { revision: "11", created: [{ id: "after-connect", userId: citizenId }] });
     expect(prismaMock.notification.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
-      where: { userId: citizenId, createdRevision: { gt: 10n } },
+      where: { userId: citizenId, createdRevision: { gt: 10n, lte: 11n } },
     }));
 
     inbox.revision = 12n;
@@ -208,10 +204,6 @@ describe("Notification delivery API", () => {
 
   it("keeps the cursor at the last delivered creation until the backlog is drained", async () => {
     prismaMock.notificationInbox.findUnique.mockResolvedValue({ userId: citizenId, revision: 120n });
-    prismaMock.$transaction.mockImplementation(async (transaction) => {
-      if (typeof transaction !== "function") throw new Error("Expected a snapshot transaction");
-      return transaction(prismaMock);
-    });
     const rows = Array.from({ length: 101 }, (_, i) =>
       ({ id: `notification-${i + 1}`, createdRevision: BigInt(i + 1) }),
     );

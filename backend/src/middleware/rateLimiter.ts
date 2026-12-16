@@ -3,6 +3,7 @@ import { Ratelimit } from "@upstash/ratelimit";
 import { Redis } from "@upstash/redis";
 import rateLimit from "express-rate-limit";
 import { env } from "../config/env";
+import { logger } from "../utils/logger";
 
 // ---------------------------------------------------------------------------
 // Key extractor — honours X-Forwarded-For set by trusted proxies
@@ -15,7 +16,7 @@ const getClientIp = (req: Request): string => {
 // Upstash rate limiter factory (sliding window algorithm)
 // ---------------------------------------------------------------------------
 type UpstashLimiter = {
-  limit: (key: string) => Promise<{ success: boolean; limit: number; remaining: number; reset: number }>;
+  limit: (key: string) => Promise<{ success: boolean; reason?: string; limit: number; remaining: number; reset: number }>;
 };
 
 function buildUpstashLimiter(
@@ -33,6 +34,7 @@ function buildUpstashLimiter(
     limiter: Ratelimit.slidingWindow(max, `${windowSeconds} s`),
     prefix: `bluewaste:rl:${prefix}`,
     analytics: false,
+    timeout: 1500,
   });
 }
 
@@ -40,19 +42,27 @@ function buildUpstashLimiter(
 // Express middleware wrapper around @upstash/ratelimit
 // ---------------------------------------------------------------------------
 function makeUpstashMiddleware(limiter: UpstashLimiter, fallback: express.RequestHandler, errorMessage: string) {
+  let warnAfter = 0;
   return async (req: Request, res: Response, next: NextFunction) => {
     const ip = getClientIp(req);
     let result;
     try {
       result = await limiter.limit(ip);
-    } catch {
+      // Upstash resolves timeouts as success. Apply the fallback on those too.
+      if (result.reason === "timeout") result = undefined;
+    } catch { /* Redis unavailable. */ }
+    if (!result) {
+      if (Date.now() >= warnAfter) {
+        warnAfter = Date.now() + 60000;
+        logger.warn({ event: "rate_limit_fallback" }, "Shared quota unavailable, using local limits");
+      }
       return fallback(req, res, next);
     }
 
     // Set standard rate limit response headers
     res.setHeader("RateLimit-Limit", result.limit);
     res.setHeader("RateLimit-Remaining", result.remaining);
-    res.setHeader("RateLimit-Reset", Math.ceil(result.reset / 1000));
+    res.setHeader("RateLimit-Reset", Math.max(1, Math.ceil((result.reset - Date.now()) / 1000)));
 
     if (!result.success) {
       res.setHeader("Retry-After", Math.max(1, Math.ceil((result.reset - Date.now()) / 1000)));

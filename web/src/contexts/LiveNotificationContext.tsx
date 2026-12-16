@@ -94,6 +94,7 @@ export function LiveNotificationProvider({
 
     const controller = new AbortController();
     void syncNotifications({
+      sessionId,
       signal: controller.signal,
       isCurrent: () => readWebSession()?.sessionId === sessionId,
       request: async (since, signal) => {

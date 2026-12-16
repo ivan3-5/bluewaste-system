@@ -41,6 +41,20 @@ describe("report map date filters", () => {
     }
   });
 
+  it("skips private fields and distance matrices for public radius groups", async () => {
+    prismaMock.report.findMany.mockResolvedValue([
+      { id: "one", latitude: 7.2, longitude: 125.6, reporterId: "user" },
+      { id: "two", latitude: 7.2001, longitude: 125.6, reporterId: "user" },
+    ] as never);
+    const result = await ReportGeoService.getRadiusGroupedReports(filters, false);
+    const query = prismaMock.report.findMany.mock.calls[0][0];
+    expect(query?.select).not.toHaveProperty("images");
+    expect(query?.select).not.toHaveProperty("cleanupSchedule");
+    expect(result.groups[0]).toMatchObject({
+      reportCount: 2, citizenCount: 1, pairwiseDistances: [], distancesFromCenter: [],
+    });
+  });
+
   it("filters raw markers before the fetch limit", async () => {
     prismaMock.report.findMany.mockResolvedValue([]);
     await ReportGeoService.getMapData({ ...filters, limit: "500" });

@@ -25,6 +25,24 @@ beforeEach(() => {
 });
 
 describe("background report analysis", () => {
+  it.each([true, false])("bounds chunked images before calling an AI provider (Gemini %s)", async (gemini) => {
+    config.USE_GEMINI = gemini;
+    const report = { id: "report-1", images: [{ imageUrl: "https://example.test/photo" }] };
+    prismaMock.report.findUnique.mockResolvedValue(report as never);
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(10 * 1024 * 1024));
+        controller.enqueue(new Uint8Array(1));
+      },
+    });
+    const fetchMock = vi.fn().mockResolvedValue(new Response(stream));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await ReportAnalysisService.analyzeReport(report.id)).toBe(report);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+    expect(prismaMock.report.update).not.toHaveBeenCalled();
+  });
+
   it("uses the Gradio protocol and stores the YOLO result", async () => {
     prismaMock.report.findUnique.mockResolvedValue({
       id: "report-1", images: [{ imageUrl: "https://example.com/image.png" }],

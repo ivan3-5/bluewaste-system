@@ -42,6 +42,32 @@ describe("notification synchronization", () => {
     }
   });
 
+  it("resumes after reload only in the same login", async () => {
+    let checkpoint: string | null = null;
+    vi.stubGlobal("sessionStorage", {
+      getItem: () => checkpoint,
+      setItem: (_: string, value: string) => { checkpoint = value; },
+    });
+    const cursors: (string | undefined)[] = [];
+    try {
+      for (const sessionId of ["one", "one", "two"]) {
+        const controller = new AbortController();
+        await syncNotifications({
+          sessionId, signal: controller.signal, isCurrent: () => true,
+          request: async (since) => {
+            cursors.push(since);
+            return { revision: "24", created: [notification] };
+          },
+          onChanges: () => controller.abort(),
+        });
+      }
+      expect(cursors).toEqual([undefined, "24", undefined]);
+      expect(checkpoint).not.toContain(notification.message);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("refreshes mounted badge, notification list, and related report and audit queries", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
     const keys = [["notifications", "unread-count"], ["notifications", 1, 10],

@@ -97,23 +97,32 @@ export function groupReportsByRadius<T extends GeoPoint>(
     return String(a.id).localeCompare(String(b.id));
   });
 
-  for (let i = 0; i < sortedReports.length; i++) {
-    const seed = sortedReports[i];
-    if (assigned.has(seed.id)) continue;
+  // A north/south separation alone bounds great-circle distance, including
+  // near the poles and across the date line. Include the 0.1 m rounding margin.
+  const bandHeight = (effectiveRadius + 0.1) * 180 / (Math.PI * 6_371_000);
+  const bands = new Map<number, number[]>();
+  sortedReports.forEach((report, index) => {
+    const band = Math.floor(report.latitude / bandHeight);
+    const indices = bands.get(band);
+    if (indices) indices.push(index);
+    else bands.set(band, [index]);
+  });
 
+  for (const seed of sortedReports) {
+    if (assigned.has(seed.id)) continue;
     const groupMembers: T[] = [seed];
     assigned.add(seed.id);
 
-    let centerLat = seed.latitude;
-    let centerLng = seed.longitude;
-
-    for (let j = 0; j < sortedReports.length; j++) {
-      const candidate = sortedReports[j];
+    const band = Math.floor(seed.latitude / bandHeight);
+    const candidates = [band - 1, band, band + 1]
+      .flatMap(key => bands.get(key) ?? []).sort((a, b) => a - b);
+    for (const index of candidates) {
+      const candidate = sortedReports[index];
       if (assigned.has(candidate.id)) continue;
 
       const dist = haversineDistance(
-        centerLat,
-        centerLng,
+        seed.latitude,
+        seed.longitude,
         candidate.latitude,
         candidate.longitude,
       );

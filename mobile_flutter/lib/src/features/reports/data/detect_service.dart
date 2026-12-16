@@ -313,7 +313,7 @@ class DetectService {
           "Could not load the on-device detection model. Please reinstall the app.",
         );
       }
-      throw DetectServerException("On-device photo analysis failed: $e");
+      throw DetectServerException("Could not analyze this photo. Retry or choose another photo.");
     }
   }
 

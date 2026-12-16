@@ -110,19 +110,16 @@ export class ReportGeoService {
   static async getHeatmapData(filters?: { limit?: string }) {
     await ReportSpamService.purgeExpiredSpamIfDue();
 
-    const cacheKey = `bluewaste:geo:heatmap:${JSON.stringify({
-      limit: filters?.limit || null,
-    })}`;
-
-    const cached = await GeoCache.get<Array<{ lat: number; lng: number; intensity: number }>>(cacheKey);
-    if (cached) {
-      return cached;
-    }
-
     const parsedLimit = Number.parseInt(filters?.limit || "", 10);
     const limit = Number.isFinite(parsedLimit)
       ? Math.min(Math.max(parsedLimit, 1), 10000)
       : 5000;
+
+    const cacheKey = await GeoCache.heatmapKey(limit);
+    if (cacheKey) {
+      const cached = await GeoCache.get<Array<{ lat: number; lng: number; intensity: number }>>(cacheKey);
+      if (cached) return cached;
+    }
 
     const reports = await prisma.report.findMany({
       where: {
@@ -143,7 +140,7 @@ export class ReportGeoService {
       intensity: 0.5,
     }));
 
-    await GeoCache.set(cacheKey, heatmapData);
+    if (cacheKey) await GeoCache.set(cacheKey, heatmapData);
 
     return heatmapData;
   }
@@ -262,7 +259,7 @@ export class ReportGeoService {
     radius?: string | number;
     hasCleanupSchedule?: string | boolean;
     limit?: string;
-  }) {
+  }, includeDetails = true) {
     await ReportSpamService.purgeExpiredSpamIfDue();
 
     const parsedRadius =
@@ -296,7 +293,7 @@ export class ReportGeoService {
 
     const reports = await prisma.report.findMany({
       where,
-      select: {
+      select: includeDetails ? {
         id: true,
         title: true,
         description: true,
@@ -324,6 +321,9 @@ export class ReportGeoService {
           select: { id: true, imageUrl: true, type: true },
           take: 5,
         },
+      } : {
+        id: true, latitude: true, longitude: true, category: true, status: true,
+        severity: true, createdAt: true, reporterId: true, isAnonymous: true,
       },
       orderBy: { createdAt: "desc" },
       take: limit,
@@ -339,8 +339,8 @@ export class ReportGeoService {
       (report) => report.status === ReportStatus.CLEANED,
     );
     const groups = [
-      ...groupReportsByRadius(activeReports, radiusMeters),
-      ...groupReportsByRadius(cleanedReports, radiusMeters),
+      ...groupReportsByRadius(activeReports, radiusMeters, includeDetails),
+      ...groupReportsByRadius(cleanedReports, radiusMeters, includeDetails),
     ];
 
     return {

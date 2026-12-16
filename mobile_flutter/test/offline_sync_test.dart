@@ -721,6 +721,34 @@ void main() {
     },
   );
 
+  test("a lost create response survives restart without a location lookup", () async {
+    final dio = Dio(BaseOptions(baseUrl: "https://example.test/api"));
+    addTearDown(dio.close);
+    final keys = <String>[];
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (request, handler) {
+      if (request.method == "POST") {
+        keys.add(request.data["clientSubmissionId"] as String);
+        if (keys.length == 1) {
+          handler.reject(DioException.receiveTimeout(
+            timeout: const Duration(seconds: 30),
+            requestOptions: request,
+          ));
+          return;
+        }
+      } else {
+        expect(request.path, endsWith("/reports/report-id"));
+      }
+      handler.resolve(Response(requestOptions: request, data: {"id": "report-id", "images": []}));
+    }));
+    final api = ReportService(dio, submissionRetryWindow: Duration.zero);
+    await api.submitFullReport(data: submissionData, images: [], offlineService: service);
+    expect((await service.getQueuedReports()).single.data["clientSubmissionId"], keys.first);
+    final restarted = OfflineService(api, _Session());
+    addTearDown(restarted.dispose);
+    expect((await restarted.syncOfflineReports()).uploaded, 1);
+    expect(keys, [keys.first, keys.first]);
+  });
+
   for (final responseLost in [false, true]) {
     test(
       "citizen report creation retries with response lost: $responseLost",
@@ -728,32 +756,15 @@ void main() {
         final dio = Dio(BaseOptions(baseUrl: "https://example.test/api"));
         addTearDown(dio.close);
         var creates = 0;
-        var checks = 0;
+        final keys = <String>[];
         dio.interceptors.add(
           InterceptorsWrapper(
             onRequest: (request, handler) {
-              if (request.method == "GET") {
-                checks++;
-                handler.resolve(
-                  Response(
-                    requestOptions: request,
-                    data: {
-                      "data": [
-                        if (checks >= 3)
-                          {
-                            ...submissionData,
-                            "id": "report-id",
-                            "createdAt": DateTime.now().toIso8601String(),
-                          },
-                      ],
-                    },
-                  ),
-                );
-                return;
-              }
+              expect(request.method, "POST");
               if (request.path == "/reports") {
+                keys.add(request.data["clientSubmissionId"] as String);
                 creates++;
-                if (responseLost) {
+                if (responseLost && creates == 1) {
                   handler.reject(
                     DioException.receiveTimeout(
                       timeout: const Duration(seconds: 30),
@@ -762,7 +773,7 @@ void main() {
                   );
                   return;
                 }
-                if (creates <= 3) {
+                if (!responseLost && creates <= 3) {
                   handler.reject(
                     DioException.connectionError(
                       requestOptions: request,
@@ -790,8 +801,9 @@ void main() {
             );
 
         expect(result.report?.id, "report-id");
-        expect(creates, responseLost ? 1 : 4);
-        expect(checks, responseLost ? 3 : 0);
+        expect(creates, responseLost ? 2 : 4);
+        expect(keys.toSet(), hasLength(1));
+        expect(keys.first, hasLength(36));
         expect(await service.getQueuedReports(), isEmpty);
       },
     );

@@ -1,4 +1,5 @@
 import "package:dio/dio.dart";
+import "package:uuid/uuid.dart";
 import "package:flutter_riverpod/flutter_riverpod.dart";
 import "package:image_picker/image_picker.dart";
 
@@ -87,6 +88,7 @@ class ReportService {
 
   Future<ReportRecord> createReportFromData(Map<String, dynamic> data) {
     return createReport(
+      clientSubmissionId: data["clientSubmissionId"] as String?,
       title: data["title"] as String,
       description: data["description"] as String,
       category: data["category"] as String,
@@ -160,32 +162,14 @@ class ReportService {
 
     ReportRecord? created;
     var uploaded = 0;
-    final startedAt = DateTime.now();
-    ApiException? unconfirmedCreate;
+    // The API binds this key to the signed-in citizen. Persist it across
+    // foreground retries and the handoff to Hive after an ambiguous response.
+    final submission = {...data, "clientSubmissionId": const Uuid().v4()};
     Stopwatch? retryWindow;
     var retryCount = 0;
     while (true) {
       try {
-        if (created == null) {
-          // If the server may have accepted the request, keep checking for
-          // the report before sending another create.
-          final pendingError = unconfirmedCreate;
-          if (pendingError != null) {
-            created = await findSubmittedReport(data, startedAt);
-            if (created == null) throw pendingError;
-          } else {
-            try {
-              created = await createReportFromData(data);
-            } on ApiException catch (error) {
-              if (_canRetrySubmission(error) &&
-                  !error.requestNotSent &&
-                  error.statusCode != 429) {
-                unconfirmedCreate = error;
-              }
-              rethrow;
-            }
-          }
-        }
+        created ??= await createReportFromData(submission);
 
         // Resume from the first unconfirmed photo, using the same upload ID.
         while (uploaded < photos.length) {
@@ -199,9 +183,7 @@ class ReportService {
         }
         return (report: created, photoError: null);
       } on ApiException catch (error) {
-        final willRetry =
-            _canRetrySubmission(error) ||
-            (created == null && unconfirmedCreate != null);
+        final willRetry = _canRetrySubmission(error);
         if (willRetry) {
           if (retryWindow == null) {
             retryWindow = Stopwatch()..start();
@@ -236,13 +218,11 @@ class ReportService {
         }
 
         if (created == null && !willRetry) rethrow;
-        // Preserve the original server ID and the first attempt timestamp.
         await offlineService.queueReport(
-          data: {...data, "submissionStartedAt": startedAt.toIso8601String()},
+          data: submission,
           imagePaths: imagePaths,
           remoteReportId: created?.id,
           uploadedCount: uploaded,
-          maybeCreated: created == null && unconfirmedCreate != null,
           useReportPhotoUploadIds: true,
           failed: !willRetry,
           lastError: error.message,
@@ -300,6 +280,7 @@ class ReportService {
   }
 
   Future<ReportRecord> createReport({
+    String? clientSubmissionId,
     required String title,
     required String description,
     required String category,
@@ -320,6 +301,7 @@ class ReportService {
       final response = await _dio.post<Map<String, dynamic>>(
         "/reports",
         data: {
+          if (clientSubmissionId != null) "clientSubmissionId": clientSubmissionId,
           "title": title,
           "description": description,
           "category": category,

@@ -58,35 +58,29 @@ type NotificationInput = {
 
 export class NotificationService {
   static async getChanges(userId: string, since?: bigint) {
-    if (since !== undefined) {
-      const inbox = await prisma.notificationInbox.findUnique({ where: { userId } });
-      if ((inbox?.revision ?? 0n) === since) return null;
+    // The insert trigger serializes creation revisions per recipient. Bound
+    // the batch to the observed revision so racing inserts wait for the next poll.
+    const inbox = await prisma.notificationInbox.findUnique({ where: { userId } });
+    const revision = inbox?.revision ?? 0n;
+    if (since === revision) return null;
+    if (since === undefined || since > revision) {
+      return { revision: revision.toString(), created: [] };
     }
 
-    return prisma.$transaction(async (tx) => {
-      const inbox = await tx.notificationInbox.findUnique({ where: { userId } });
-      const revision = inbox?.revision ?? 0n;
-      // Initial connections receive a watermark. Reconnecting clients replay
-      // all committed creations after their previous watermark in order.
-      if (since === undefined || since > revision) {
-        return { revision: revision.toString(), created: [] };
-      }
-
-      const rows = await tx.notification.findMany({
-        where: { userId, createdRevision: { gt: since } },
-        orderBy: { createdRevision: "asc" },
-        take: syncBatchSize + 1,
-        include: notificationReport,
-      });
-      const batch = rows.slice(0, syncBatchSize);
-      const next = rows.length > syncBatchSize
-        ? batch[batch.length - 1].createdRevision!
-        : revision;
-      return {
-        revision: next.toString(),
-        created: batch.map(({ createdRevision, ...notification }) => notification),
-      };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    const rows = await prisma.notification.findMany({
+      where: { userId, createdRevision: { gt: since, lte: revision } },
+      orderBy: { createdRevision: "asc" },
+      take: syncBatchSize + 1,
+      include: notificationReport,
+    });
+    const batch = rows.slice(0, syncBatchSize);
+    const next = rows.length > syncBatchSize
+      ? batch[batch.length - 1].createdRevision!
+      : revision;
+    return {
+      revision: next.toString(),
+      created: batch.map(({ createdRevision, ...notification }) => notification),
+    };
   }
 
   static async getNotificationsSince(userId: string, since: Date) {

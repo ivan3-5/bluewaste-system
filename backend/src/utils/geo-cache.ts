@@ -1,7 +1,10 @@
 import { Redis } from "@upstash/redis";
+import { randomUUID } from "node:crypto";
+import { logger } from "./logger";
 import { env } from "../config/env";
 
 const GEO_CACHE_TTL_SECONDS = 60;
+const GENERATION = "bluewaste:geo:generation";
 
 const redisClient =
   env.UPSTASH_REDIS_REST_URL && env.UPSTASH_REDIS_REST_TOKEN
@@ -34,21 +37,24 @@ export const GeoCache = {
     }
   },
 
-  async del(pattern: string): Promise<void> {
-    if (!redisClient) return;
+  // Capture the generation before reading the DB. A concurrent invalidation
+  // then makes even a late cache write invisible to subsequent readers.
+  async heatmapKey(limit: number) {
+    if (!redisClient) return null;
     try {
-      const keys = await redisClient.keys(pattern);
-      if (keys.length > 0) {
-        await redisClient.del(...keys);
-      }
+      const generation = await redisClient.get<string>(GENERATION);
+      return `bluewaste:geo:heatmap:${generation ?? "initial"}:${limit}`;
     } catch {
-      // Non-fatal
+      return null;
     }
   },
 
   async invalidateAll() {
-    await this.del("bluewaste:geo:map:*");
-    await this.del("bluewaste:geo:heatmap:*");
-    await this.del("bluewaste:geo:v2:incidents:*");
+    if (!redisClient) return;
+    try {
+      await redisClient.set(GENERATION, randomUUID());
+    } catch {
+      logger.warn({ event: "geo_cache_invalidation_failed" }, "Map cache will expire by TTL");
+    }
   },
 };

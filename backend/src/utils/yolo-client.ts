@@ -116,9 +116,9 @@ export async function requestYolo(
   configuredUrl: string,
   image: { bytes: Buffer; mimeType: string; filename: string },
   token?: string,
+  signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 ): Promise<unknown> {
   const url = new URL(configuredUrl);
-  const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   try {
     const isHuggingFaceSpace = url.protocol === "https:" && url.hostname.endsWith(".hf.space");
     const isGradioEndpoint = /\/gradio_api\/call\/analyze\/?$/.test(url.pathname);

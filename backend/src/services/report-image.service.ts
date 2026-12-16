@@ -37,7 +37,8 @@ export class ReportImageService {
     const assignment = workerCleanup ? assignedWorkerFilter(requesterId) : {};
     const report = await prisma.report.findUnique({
       where: { id: reportId, ...assignment },
-      select: { reporterId: true, status: true, isDeleted: true, isSpam: true },
+      select: { reporterId: true, status: true, isDeleted: true, isSpam: true,
+        analyzedAt: true, severity: true, analysisWasteCount: true, spamRestoredAt: true },
     });
     if (!report) throw new Error("Report not found");
     if (!workerCleanup && (report.isDeleted || report.reporterId !== requesterId)) {
@@ -123,10 +124,15 @@ export class ReportImageService {
       }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
       if (duplicate) await this.removeUnlinkedPhotos(uploaded);
-      if (isFirstReportPhoto) {
-        ReportAnalysisService.analyzeReport(reportId).catch((err) => {
-          logger.warn({ err, reportId }, "Auto analysis failed for report");
+      const alreadyGraded = report.analyzedAt != null &&
+        (report.severity != null || report.analysisWasteCount != null);
+      if (isFirstReportPhoto && !alreadyGraded && !report.spamRestoredAt) {
+        const analysis = ReportAnalysisService.analyzeReport(reportId).catch(() => {
+          logger.warn({ event: "analysis_processing_failed", reportId }, "Photo saved, analysis failed");
         });
+        // A serverless instance may stop after the response. Only wait for
+        // ungraded primary photos, never for proof or client-graded uploads.
+        if (process.env.VERCEL) await analysis;
       }
       return images;
     } catch (error) {

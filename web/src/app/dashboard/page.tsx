@@ -5,8 +5,7 @@ import { StatsCards } from "@/components/StatsCards";
 import { AdminOverviewChartsSkeleton } from "@/components/skeletons/page-skeletons";
 import { DEFAULT_DASHBOARD_RANGE, getDashboardPeriod, isDashboardRange, type DashboardRange } from "@/lib/dashboard-period";
 import {
-  getDashboardMonthlyTrend,
-  getDashboardSeverityDistribution,
+  getDashboardCharts,
   getDashboardStats,
 } from "@/lib/dashboard-reports";
 
@@ -19,12 +18,9 @@ async function DashboardStatsSection() {
 
 async function DashboardChartsData({ range }: { range: DashboardRange }) {
   const period = getDashboardPeriod(range);
-  const [trend, severities] = await Promise.allSettled([
-    getDashboardMonthlyTrend(period),
-    getDashboardSeverityDistribution(period),
-  ]);
-
-  if (trend.status === "rejected" || severities.status === "rejected") {
+  const [charts] = await Promise.allSettled([getDashboardCharts(period)]);
+  if (charts.status === "rejected") {
+    console.warn("Dashboard chart query failed", { range });
     return (
       <p role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/40 dark:text-amber-200">
         Couldn’t load dashboard data for this date range. Refresh the page to try again.
@@ -34,8 +30,8 @@ async function DashboardChartsData({ range }: { range: DashboardRange }) {
 
   return (
     <DashboardInsights
-      trendData={trend.value}
-      severities={severities.value}
+      trendData={charts.value.trend}
+      severities={charts.value.severities}
       showDaily={period.bucket === "day"}
     />
   );
@@ -66,7 +62,9 @@ export default async function DashboardPage({
         </div>
       </div>
 
-      <DashboardStatsSection />
+      <Suspense fallback={<p role="status">Loading report totals…</p>}>
+        <DashboardStatsSection />
+      </Suspense>
 
       <Suspense key={range} fallback={<AdminOverviewChartsSkeleton />}>
         <DashboardChartsData range={range} />
