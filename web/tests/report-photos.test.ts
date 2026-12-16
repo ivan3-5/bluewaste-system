@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useCreateReport, useUploadReportImages } from "@/hooks/useReports";
 import { selectReportPhotos } from "@/lib/report-photos";
@@ -8,6 +9,7 @@ vi.mock("@/lib/api", () => ({
   getCurrentWebSession: () => ({ sessionId: "current", user: { id: "citizen" } }),
 }));
 afterEach(() => {
+  vi.useRealTimers();
   mocks.post.mockReset();
   vi.unstubAllGlobals();
 });
@@ -17,6 +19,14 @@ vi.mock("@tanstack/react-query", () => ({
 }));
 
 const photo = (name: string) => new File(["photo"], name, { type: "image/jpeg" });
+
+function acknowledge(_url: string, body: FormData) {
+  const type = body.get("type");
+  const key = body.get("clientUploadId");
+  const hex = createHash("sha256").update(JSON.stringify(["report", type, "citizen", key])).digest("hex");
+  const id = hex.slice(0, 32).replace(/^(........)(....)(....)(....)(............)$/, "$1-$2-$3-$4-$5");
+  return { data: [{ reportId: "report", id, type, uploadedById: type === "CLEANUP" ? "citizen" : null }] };
+}
 
 describe("web report photo uploads", () => {
   it("accepts valid photos in order within the available slots", () => {
@@ -31,7 +41,7 @@ describe("web report photo uploads", () => {
   it("uploads one file per request and records only the successful prefix", async () => {
     const files = [photo("primary.jpg"), photo("second.jpg"), photo("third.jpg")];
     const onUploaded = vi.fn();
-    mocks.post.mockResolvedValueOnce({ data: [] }).mockRejectedValueOnce(new Error("Connection lost"));
+    mocks.post.mockImplementationOnce(acknowledge).mockRejectedValueOnce(new Error("Connection lost"));
 
     const submission = { id: crypto.randomUUID(), ownerId: "citizen", key: "draft" };
     await expect(useUploadReportImages().mutateAsync({
@@ -51,7 +61,7 @@ describe("web report photo uploads", () => {
     expect(firstId).not.toBe(interruptedId);
 
     vi.stubGlobal("sessionStorage", { getItem: () => submission.id, removeItem: vi.fn() });
-    mocks.post.mockResolvedValue({ data: [] });
+    mocks.post.mockImplementation(acknowledge);
     await useUploadReportImages().mutateAsync({
       reportId: "report", files: files.slice(1), type: "REPORT", submission, startIndex: 1,
     });
@@ -79,10 +89,41 @@ describe("web report photo uploads", () => {
     expect(mocks.post).toHaveBeenCalledTimes(2);
   });
 
+  it("automatically retries an interrupted transfer with a fresh body and the original key", async () => {
+    const onUploaded = vi.fn();
+    const submission = { id: crypto.randomUUID(), ownerId: "citizen", key: "draft" };
+    vi.stubGlobal("sessionStorage", { getItem: () => submission.id, removeItem: vi.fn() });
+    mocks.post.mockRejectedValueOnce({ isAxiosError: true, code: "ERR_NETWORK" })
+      .mockImplementationOnce(acknowledge);
+    await useUploadReportImages().mutateAsync({
+      reportId: "report", files: [photo("one.jpg")], type: "REPORT", submission, startIndex: 2, onUploaded,
+    });
+    const [a, b] = mocks.post.mock.calls;
+    expect(a[1]).not.toBe(b[1]);
+    expect(a[1].get("clientUploadId")).toBe(b[1].get("clientUploadId"));
+    expect(b[1].get("clientUploadId")).toBe(`report-${submission.id}-2`);
+    expect(onUploaded).toHaveBeenCalledTimes(1);
+    expect(sessionStorage.removeItem).toHaveBeenCalledOnce();
+  });
+
+  it.each([[], [{ id: "another", type: "REPORT", reportId: "report" }]])(
+    "retains retry state on an unconfirmed upload %#", async (...rows) => {
+      const onUploaded = vi.fn();
+      const submission = { id: crypto.randomUUID(), ownerId: "citizen", key: "draft" };
+      vi.stubGlobal("sessionStorage", { getItem: () => submission.id, removeItem: vi.fn() });
+      mocks.post.mockResolvedValueOnce({ data: rows });
+      await expect(useUploadReportImages().mutateAsync({
+        reportId: "report", files: [photo("one.jpg")], type: "REPORT", submission, startIndex: 0, onUploaded,
+      })).rejects.toThrow("not confirmed");
+      expect(onUploaded).not.toHaveBeenCalled();
+      expect(sessionStorage.removeItem).not.toHaveBeenCalled();
+    },
+  );
+
   it("reuses the cleanup photo upload ID if the first response is lost", async () => {
     const files = [photo("cleanup.jpg")];
     mocks.post.mockReset().mockRejectedValueOnce(new Error("Connection lost"))
-      .mockResolvedValueOnce({ data: [] });
+      .mockImplementationOnce(acknowledge);
     const request = { reportId: "report", files, type: "CLEANUP" as const };
 
     await expect(useUploadReportImages().mutateAsync(request)).rejects.toThrow("Connection lost");

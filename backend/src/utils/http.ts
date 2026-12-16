@@ -75,7 +75,7 @@ export function handleControllerError(
     return sendError(res, 409, message, "SCHEDULE_STATUS_CONFLICT");
   }
 
-  if (message === "Invalid image type" || message === "No files uploaded") {
+  if (message === "Invalid image type" || message === "No files uploaded" || message === "Invalid photo retry key") {
     return sendError(res, 400, message, "UPLOAD_VALIDATION");
   }
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { beginSubmission, finishSubmission, photoUploadId } from "@/lib/report-submission";
+import { beginSubmission, finishSubmission, photoUploadId, retryReportWrite } from "@/lib/report-submission";
 
 const report = {
   title: "Waste report", description: "Please clean the coast", category: "with_waste",
@@ -18,6 +18,31 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("citizen report retries", () => {
+  it("observes Retry-After and limits automatic retries", async () => {
+    vi.useFakeTimers();
+    try {
+      const failure = { isAxiosError: true, response: { status: 429, headers: { "retry-after": "3" } } };
+      const send = vi.fn().mockRejectedValue(failure);
+      const pending = expect(retryReportWrite(send)).rejects.toBe(failure);
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(send).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(3001);
+      await pending;
+      expect(send).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not replay cancellation, permanent failures or long rate limits", async () => {
+    for (const error of [{ code: "ERR_CANCELED" }, { response: { status: 409 } },
+      { response: { status: 503, headers: { "retry-after": "120" } } }]) {
+      const send = vi.fn().mockRejectedValue({ isAxiosError: true, ...error });
+      await expect(retryReportWrite(send)).rejects.toMatchObject(error);
+      expect(send).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it("recovers the submission and original photo positions across a tab reload", async () => {
     const original = await beginSubmission("alice", report, files());
     vi.resetModules();

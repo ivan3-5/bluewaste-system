@@ -46,10 +46,13 @@ export class ReportImageService {
     }
 
     const where = { reportId, type };
-    const digest = files.length === 1 && typeof clientUploadId === "string" &&
-      /^[a-zA-Z0-9_-]{1,96}$/.test(clientUploadId)
-      ? createHash("sha256").update(JSON.stringify([reportId, type, requesterId, clientUploadId])).digest("hex")
-      : null;
+    // A supplied retry key must never fall back to a random image ID.
+    if (clientUploadId !== undefined && (files.length !== 1 || typeof clientUploadId !== "string" ||
+        !/^[a-zA-Z0-9_-]{1,96}$/.test(clientUploadId))) {
+      throw new Error("Invalid photo retry key");
+    }
+    const digest = clientUploadId === undefined ? null
+      : createHash("sha256").update(JSON.stringify([reportId, type, requesterId, clientUploadId])).digest("hex");
     const imageId = digest?.replace(/^(\w{8})(\w{4})(\w{4})(\w{4})(\w{12}).*$/, "$1-$2-$3-$4-$5");
     if (imageId) {
       const saved = await prisma.reportImage.findUnique({ where: { id: imageId } });

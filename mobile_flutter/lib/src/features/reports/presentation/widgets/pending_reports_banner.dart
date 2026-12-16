@@ -90,7 +90,9 @@ class _PendingReportsBannerState extends ConsumerState<PendingReportsBanner> {
           content: Text(
             [
               if (details != null && details.isNotEmpty) details,
-              "Choose the original photo for this report. It will resume the same submission.",
+              if (entry.photoType == "CLEANUP")
+                "Cleanup task ${entry.remoteReportId}",
+              "Choose the original photo. This will resume the saved submission.",
             ].join("\n\n"),
           ),
           actions: [
@@ -128,6 +130,15 @@ class _PendingReportsBannerState extends ConsumerState<PendingReportsBanner> {
   }
 
   Future<void> _discard() async {
+    final service = ref.read(offlineServiceProvider);
+    final type = widget.cleanupPhotos ? "CLEANUP" : "REPORT";
+    final items = (await service.getQueuedReports())
+        .where(
+          (item) =>
+              item.failed && item.photoType == type && !item.isCleanupDraft,
+        )
+        .toList();
+    if (!mounted || items.isEmpty) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -157,7 +168,13 @@ class _PendingReportsBannerState extends ConsumerState<PendingReportsBanner> {
       ),
     );
     if (confirmed == true && mounted) {
-      await ref.read(offlineServiceProvider).discardFailed();
+      try {
+        await service.discardFailed(confirmed: items);
+      } catch (_) {
+        if (mounted) {
+          _toast("Check your saved uploads and try again.", error: true);
+        }
+      }
     }
   }
 
@@ -177,7 +194,7 @@ class _PendingReportsBannerState extends ConsumerState<PendingReportsBanner> {
         ),
       );
     }
-    final missing = widget.cleanupPhotos ? null : summary.missingPhoto;
+    final missing = summary.missingPhoto;
 
     final theme = Theme.of(context);
     final hasFailed = summary.failed > 0;

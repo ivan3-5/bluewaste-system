@@ -25,6 +25,8 @@ const _authPaths = [
 // queued interceptor can run later, after another user has signed in.
 final _reportOwner = Object();
 
+String? get currentReportOwner => Zone.current[_reportOwner] as String?;
+
 Future<T> withReportOwner<T>(String owner, Future<T> Function() send) =>
     runZoned(send, zoneValues: {_reportOwner: owner});
 

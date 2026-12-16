@@ -30,6 +30,7 @@ class OfflineReportPayload {
     this.remoteReportId,
     this.uploadedCount = 0,
     this.attempts = 0,
+    this.retryAt,
     this.maybeCreated = false,
     this.useReportPhotoUploadIds = false,
     this.failed = false,
@@ -53,6 +54,7 @@ class OfflineReportPayload {
 
   /// Failed attempts that were not plain connectivity problems.
   final int attempts;
+  final DateTime? retryAt;
 
   /// A create request was sent but its response never arrived, so the report
   /// may already exist on the server.
@@ -75,6 +77,7 @@ class OfflineReportPayload {
     List<String>? imagePaths,
     int? uploadedCount,
     int? attempts,
+    DateTime? retryAt,
     bool? maybeCreated,
     bool? failed,
     String? lastError,
@@ -89,6 +92,7 @@ class OfflineReportPayload {
       remoteReportId: remoteReportId ?? this.remoteReportId,
       uploadedCount: uploadedCount ?? this.uploadedCount,
       attempts: attempts ?? this.attempts,
+      retryAt: retryAt ?? (clearError ? null : this.retryAt),
       maybeCreated: maybeCreated ?? this.maybeCreated,
       useReportPhotoUploadIds: useReportPhotoUploadIds,
       failed: failed ?? this.failed,
@@ -106,6 +110,7 @@ class OfflineReportPayload {
     "remoteReportId": remoteReportId,
     "uploadedCount": uploadedCount,
     "attempts": attempts,
+    if (retryAt != null) "retryAt": retryAt!.toUtc().toIso8601String(),
     "maybeCreated": maybeCreated,
     "useReportPhotoUploadIds": useReportPhotoUploadIds,
     "failed": failed,
@@ -127,6 +132,9 @@ class OfflineReportPayload {
       remoteReportId: json["remoteReportId"] as String?,
       uploadedCount: json["uploadedCount"] as int? ?? 0,
       attempts: json["attempts"] as int? ?? 0,
+      retryAt: json["retryAt"] == null
+          ? null
+          : DateTime.parse(json["retryAt"] as String),
       maybeCreated: json["maybeCreated"] as bool? ?? false,
       useReportPhotoUploadIds:
           json["useReportPhotoUploadIds"] as bool? ?? false,
@@ -137,6 +145,12 @@ class OfflineReportPayload {
         !const {"REPORT", "CLEANUP"}.contains(item.photoType) ||
         (item.photoType == "CLEANUP" && (item.remoteReportId ?? "").isEmpty) ||
         (item.isCleanupDraft && item.photoType != "CLEANUP") ||
+        item.attempts < 0 ||
+        (item.remoteReportId != null && item.remoteReportId!.trim().isEmpty) ||
+        (item.uploadedCount > 0 && item.remoteReportId == null) ||
+        (item.isCleanupDraft &&
+            (item.completesCleanup || item.uploadedCount > 0)) ||
+        (item.completesCleanup && item.photoType != "CLEANUP") ||
         item.uploadedCount < 0 ||
         item.uploadedCount > item.imagePaths.length) {
       throw const FormatException("Invalid offline report");
@@ -186,7 +200,27 @@ class QueueSummary {
 }
 
 class OfflineService {
-  OfflineService(this._reportService, this._storage, {this.onSynced});
+  OfflineService(
+    this._reportService,
+    this._storage, {
+    this.onSynced,
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
+
+  final DateTime Function() _now;
+  final _recovering = <String>{};
+
+  // Save the server's deadline across restarts. Reconnect can immediately
+  // retry a connectivity failure, while persistent outages back off.
+  DateTime? retryDeadline(ApiException error, int attempts) {
+    final status = error.statusCode ?? 0;
+    if (status != 429 && status != 408 && status < 500) return null;
+    final seconds = 30 * (1 << (attempts - 1).clamp(0, 5));
+    final requested = error.retryAfter?.inMilliseconds ?? 0;
+    return _now().toUtc().add(
+      Duration(milliseconds: max(seconds * 1000, requested)),
+    );
+  }
 
   final ReportService _reportService;
   final SessionStorage _storage;
@@ -321,7 +355,7 @@ class OfflineService {
   }) async {
     try {
       if (remove) {
-        await removeQueuedReport(item.id);
+        await _removeQueuedReport(item.id);
       } else {
         _foreground.remove(item.id);
         await _save(item);
@@ -337,11 +371,19 @@ class OfflineService {
     if (userId == null || userId.isEmpty) return [];
 
     try {
-      final tasks = (await _reportService.getAssignedReports(page: 1, limit: 100)).data;
-      if ((await _storage.readUserJson())?["id"]?.toString() != userId) return [];
+      final tasks = (await _reportService.getAssignedReports(
+        page: 1,
+        limit: 100,
+      )).data;
+      if ((await _storage.readUserJson())?["id"]?.toString() != userId) {
+        return [];
+      }
       try {
         final cache = await Hive.openBox<String>("worker_tasks");
-        await cache.put(userId, jsonEncode(tasks.map((task) => task.toJson()).toList()));
+        await cache.put(
+          userId,
+          jsonEncode(tasks.map((task) => task.toJson()).toList()),
+        );
       } catch (error) {
         debugPrint("[OfflineService] Could not cache worker tasks: $error");
       }
@@ -363,10 +405,14 @@ class OfflineService {
     if (userId == null || userId.isEmpty) {
       throw ApiException("Sign in to save cleanup proof.");
     }
-    return (await getQueuedReports()).where((entry) =>
-        entry.userId == userId &&
-        entry.photoType == "CLEANUP" &&
-        entry.remoteReportId == reportId).firstOrNull;
+    return (await getQueuedReports())
+        .where(
+          (entry) =>
+              entry.userId == userId &&
+              entry.photoType == "CLEANUP" &&
+              entry.remoteReportId == reportId,
+        )
+        .firstOrNull;
   }
 
   Future<void> addCleanupDraftPhotos(
@@ -378,11 +424,15 @@ class OfflineService {
     try {
       final draft = await _cleanupEntry(reportId);
       if (draft != null && !draft.isCleanupDraft) {
-        throw ApiException("This task already has a cleanup submission waiting to sync.");
+        throw ApiException(
+          "This task already has a cleanup submission waiting to sync.",
+        );
       }
       final draftPaths = draft?.imagePaths ?? const <String>[];
       if (uploadedCount + draftPaths.length + paths.length > maxCleanupPhotos) {
-        throw ApiException("You can attach up to $maxCleanupPhotos cleanup photos per task.");
+        throw ApiException(
+          "You can attach up to $maxCleanupPhotos cleanup photos per task.",
+        );
       }
       if (draft == null) {
         await queueReport(
@@ -408,10 +458,16 @@ class OfflineService {
     if (!_editingCleanupTasks.add(reportId)) return;
     try {
       final draft = await _cleanupEntry(reportId);
-      if (draft == null || !draft.isCleanupDraft || !draft.imagePaths.contains(path)) return;
-      final remaining = draft.imagePaths.where((photo) => photo != path).toList();
+      if (draft == null ||
+          !draft.isCleanupDraft ||
+          !draft.imagePaths.contains(path)) {
+        return;
+      }
+      final remaining = draft.imagePaths
+          .where((photo) => photo != path)
+          .toList();
       if (remaining.isEmpty) {
-        await removeQueuedReport(draft.id);
+        await _removeQueuedReport(draft.id);
       } else {
         await _save(draft.copyWith(imagePaths: remaining));
         try {
@@ -436,14 +492,21 @@ class OfflineService {
     }
     try {
       final entry = await _cleanupEntry(reportId);
-      if (!markCleaned && (entry == null || !entry.isCleanupDraft || entry.imagePaths.isEmpty)) {
+      if (!markCleaned &&
+          (entry == null ||
+              !entry.isCleanupDraft ||
+              entry.imagePaths.isEmpty)) {
         throw ApiException("Select cleanup proof photos before uploading.");
       }
       if (entry != null && !entry.isCleanupDraft && !entry.completesCleanup) {
-        throw ApiException("Sync the saved cleanup photos before completing this task.");
+        throw ApiException(
+          "Sync the saved cleanup photos before completing this task.",
+        );
       }
       if (entry == null && !hasUploadedProof) {
-        throw ApiException("Add at least one cleanup photo in Tasks before marking this task as cleaned.");
+        throw ApiException(
+          "Add at least one cleanup photo in Tasks before marking this task as cleaned.",
+        );
       }
       if (entry == null) {
         await queueReport(
@@ -516,6 +579,14 @@ class OfflineService {
     try {
       final entry = OfflineReportPayload.fromJson(jsonDecode(raw));
       if (entry.id != key || (entry.userId ?? "").trim().isEmpty) return null;
+      // Older clients could lose the create response without a retry key.
+      // A nearby report with similar text is not proof of identity.
+      if (entry.photoType == "REPORT" &&
+          entry.remoteReportId == null &&
+          entry.maybeCreated &&
+          entry.data["clientSubmissionId"] == null) {
+        return null;
+      }
       return entry;
     } on FormatException {
       return null;
@@ -543,11 +614,16 @@ class OfflineService {
   Future<List<OfflineReportPayload>> getQueuedReports() async =>
       (await _inventory()).entries;
 
-  Future<void> removeQueuedReport(String id) async {
+  Future<void> _removeQueuedReport(
+    String id, {
+    OfflineReportPayload? expected,
+  }) async {
     final box = await Hive.openBox<String>(boxName);
     final item = _decode(id, box.get(id));
     if (item == null) return;
     await ensureOwner(item.userId);
+    if (expected != null && _recovering.contains(id)) return;
+    if (!_unchanged(box, expected ?? item)) return;
     await box.delete(id);
     await _deleteCopies(id);
   }
@@ -561,23 +637,33 @@ class OfflineService {
     }
   }
 
-  /// Puts every failed report back in the queue and syncs again.
+  bool _unchanged(Box<String> box, OfflineReportPayload item) {
+    final latest = _decode(item.id, box.get(item.id));
+    return latest != null &&
+        jsonEncode(latest.toJson()) == jsonEncode(item.toJson());
+  }
+
   Future<SyncResult> retryFailed() async {
-    for (final report in await getQueuedReports()) {
-      if (report.failed) {
-        await ensureOwner(report.userId);
-        await _save(
-          report.copyWith(failed: false, attempts: 0, clearError: true),
-        );
-      }
+    final box = await Hive.openBox<String>(boxName);
+    for (final item in await getQueuedReports()) {
+      if (!item.failed || item.isCleanupDraft) continue;
+      await ensureOwner(item.userId);
+      if (_recovering.contains(item.id) || !_unchanged(box, item)) continue;
+      final next = item.copyWith(failed: false, attempts: 0, clearError: true);
+      await box.put(item.id, jsonEncode(next.toJson()));
     }
     return syncOfflineReports();
   }
 
-  /// Discards reports that could not be uploaded.
-  Future<void> discardFailed() async {
-    for (final report in await getQueuedReports()) {
-      if (report.failed) await removeQueuedReport(report.id);
+  // Only discard the unchanged failures the user saw before confirming.
+  Future<void> discardFailed({List<OfflineReportPayload>? confirmed}) async {
+    for (final item in confirmed ?? await getQueuedReports()) {
+      if (!item.failed ||
+          item.isCleanupDraft ||
+          _recovering.contains(item.id)) {
+        continue;
+      }
+      await _removeQueuedReport(item.id, expected: item);
     }
   }
 
@@ -593,37 +679,38 @@ class OfflineService {
         status == 429;
   }
 
-  /// Finds a report the server already created for [payload] when the create
-  /// response was lost, so a retry doesn't submit a duplicate.
-  Future<ReportRecord?> _findExistingReport(
-    OfflineReportPayload payload,
-  ) async {
-    final startedAt = DateTime.tryParse(
-      payload.data["submissionStartedAt"] as String? ?? "",
-    );
-    if (startedAt != null) {
-      return _reportService.findSubmittedReport(payload.data, startedAt);
+  String _uploadKey(OfflineReportPayload item, int index) =>
+      item.useReportPhotoUploadIds
+      ? reportPhotoUploadId(index)
+      : "legacy-${item.id}-$index";
+
+  int _confirmedPrefix(OfflineReportPayload item, ReportRecord remote) {
+    if (remote.id != item.remoteReportId) {
+      throw ApiException("Could not verify this report.", statusCode: 502);
     }
-    final queuedMicros = int.tryParse(payload.id);
-    if (queuedMicros == null) return null;
-    final queuedAt = DateTime.fromMicrosecondsSinceEpoch(queuedMicros);
-    final recent = await _reportService.getMyReports(page: 1, limit: 20);
-    for (final report in recent.data) {
-      final sameSpot =
-          (report.latitude - (payload.data["latitude"] as num)).abs() < 1e-6 &&
-          (report.longitude - (payload.data["longitude"] as num)).abs() < 1e-6;
-      if (sameSpot &&
-          report.title == payload.data["title"] &&
-          report.description == payload.data["description"] &&
-          report.isAnonymous == (payload.data["isAnonymous"] ?? false) &&
-          !report.createdAt.isAfter(queuedAt.add(const Duration(minutes: 5))) &&
-          report.createdAt.isAfter(
-            queuedAt.subtract(const Duration(minutes: 5)),
-          )) {
-        return report;
-      }
+    final ids = remote.images
+        .where((p) => p.type == "REPORT")
+        .map((p) => p.id)
+        .toSet();
+    final expected = [
+      for (var i = 0; i < item.imagePaths.length; i++)
+        reportImageId(
+          remote.id,
+          "REPORT",
+          item.userId!,
+          "${_uploadKey(item, i)}-0",
+        ),
+    ];
+    // An older, unkeyed upload may already exist. Neither guessing its
+    // position nor resending it under a new key is safe.
+    if (!item.useReportPhotoUploadIds &&
+        ids.any((id) => !expected.contains(id))) {
+      throw ApiException(
+        "Older photos need review. Keep this report on this phone.",
+      );
     }
-    return null;
+    final missing = expected.indexWhere((id) => !ids.contains(id));
+    return missing < 0 ? expected.length : missing;
   }
 
   /// Serializes uploads. A tap, reconnect, or resume during a pass requests
@@ -690,9 +777,14 @@ class OfflineService {
         if (queued.userId != owner) continue;
         if (_disposed || await _owner() != owner) break;
 
-        var current = queued;
+        if (queued.retryAt?.isAfter(_now()) == true) {
+          lastError ??= "Waiting for the next automatic retry.";
+          continue;
+        }
+        var current = queued.copyWith(clearError: true);
         try {
           if (current.photoType == "CLEANUP") {
+            await _checkPhotos(current, current.uploadedCount);
             while (current.uploadedCount < current.imagePaths.length) {
               final index = current.uploadedCount;
               await ensureOwner(owner);
@@ -707,42 +799,40 @@ class OfflineService {
             }
             if (current.completesCleanup) {
               await ensureOwner(owner);
-              await _reportService.updateStatus(
+              final completed = await _reportService.updateStatus(
                 reportId: current.remoteReportId!,
                 status: "CLEANED",
                 notes: "Cleanup completed from the mobile app",
               );
+              if (completed.id != current.remoteReportId ||
+                  completed.status != "CLEANED") {
+                throw ApiException(
+                  "Cleanup completion was not confirmed.",
+                  statusCode: 502,
+                );
+              }
             }
-            await removeQueuedReport(current.id);
+            await _removeQueuedReport(current.id);
             uploaded++;
             continue;
           }
           ReportRecord? remote;
           // 1. Make sure the report exists on the server.
           if (current.remoteReportId == null) {
-            // Only pre-Phase 4 entries lack a server-enforced submission key.
-            remote =
-                current.maybeCreated &&
-                    current.data["clientSubmissionId"] == null
-                ? await _findExistingReport(current)
-                : null;
-            if (remote == null) {
-              await _checkPhotos(current, 0);
-              if (current.data["clientSubmissionId"] == null) {
-                // Persist an ID before the first new write for an older draft.
-                current = current.copyWith(
-                  data: {
-                    ...current.data,
-                    "clientSubmissionId": const Uuid().v4(),
-                  },
-                );
-                await _save(current);
-              }
-              await ensureOwner(owner);
+            await _checkPhotos(current, 0);
+            if (current.data["clientSubmissionId"] == null) {
+              current = current.copyWith(
+                data: {
+                  ...current.data,
+                  "clientSubmissionId": const Uuid().v4(),
+                },
+              );
+              await _save(current);
             }
-            final id =
-                remote?.id ??
-                (await _reportService.createReportFromData(current.data)).id;
+            await ensureOwner(owner);
+            final id = (await _reportService.createReportFromData(
+              current.data,
+            )).id;
             if (id.isEmpty) {
               throw ApiException(
                 "The server did not return a report ID.",
@@ -760,10 +850,7 @@ class OfflineService {
           if (remote != null) {
             // A photo can reach the server before the connection drops and
             // prevents us from recording the successful response locally.
-            final stored = min(
-              remote.reportPhotoCount,
-              current.imagePaths.length,
-            );
+            final stored = _confirmedPrefix(current, remote);
             if (stored != current.uploadedCount) {
               current = current.copyWith(uploadedCount: stored);
               await _save(current);
@@ -778,9 +865,7 @@ class OfflineService {
             await _reportService.uploadQueuedImages(
               reportId: current.remoteReportId!,
               imagePaths: [path],
-              clientUploadId: current.useReportPhotoUploadIds
-                  ? reportPhotoUploadId(current.uploadedCount)
-                  : "legacy-${current.id}-${current.uploadedCount}",
+              clientUploadId: _uploadKey(current, current.uploadedCount),
             );
             remote = null;
             current = current.copyWith(
@@ -794,18 +879,16 @@ class OfflineService {
           remote ??= await _reportService.getReportById(
             current.remoteReportId!,
           );
-          final storedImages = remote.reportPhotoCount;
-          if (storedImages < current.imagePaths.length) {
-            current = current.copyWith(
-              uploadedCount: storedImages,
-              lastError: "Server is missing some photos; retrying.",
+          final confirmed = _confirmedPrefix(current, remote);
+          if (confirmed < current.imagePaths.length) {
+            current = current.copyWith(uploadedCount: confirmed);
+            throw ApiException(
+              "Waiting for photo confirmation.",
+              statusCode: 502,
             );
-            await _save(current);
-            lastError = current.lastError;
-            continue;
           }
 
-          await removeQueuedReport(current.id);
+          await _removeQueuedReport(current.id);
           uploaded++;
         } on ApiException catch (e) {
           debugPrint("[OfflineService] Failed to sync ${current.id}: $e");
@@ -817,11 +900,12 @@ class OfflineService {
           final attempts = offline || throttled
               ? current.attempts
               : current.attempts + 1;
-          final giveUp = !_isTransient(e) || attempts >= _maxAttempts;
+          final giveUp = !_isTransient(e);
           await _save(
             current.copyWith(
               attempts: attempts,
               failed: giveUp,
+              retryAt: retryDeadline(e, attempts),
               lastError: e.message,
               // Unknown whether the create call reached the server.
               maybeCreated: current.remoteReportId == null
@@ -879,12 +963,23 @@ class OfflineService {
   }
 
   Future<void> restorePhoto(String id, int index, String source) async {
+    if (!_recovering.add(id)) {
+      throw ApiException("This photo is already being restored.");
+    }
+    try {
+      await _restoreMissing(id, index, source);
+    } finally {
+      _recovering.remove(id);
+    }
+  }
+
+  Future<void> _restoreMissing(String id, int index, String source) async {
     final item = (await getQueuedReports())
         .where((r) => r.id == id)
         .firstOrNull;
     if (item == null ||
         !item.failed ||
-        item.photoType != "REPORT" ||
+        item.isCleanupDraft ||
         index < item.uploadedCount ||
         index >= item.imagePaths.length ||
         await _missingIndex(item, item.uploadedCount) != index) {
@@ -895,23 +990,20 @@ class OfflineService {
     ], prefix: "${const Uuid().v4()}_");
     await prepareUploadPhoto(copy.single);
     final paths = [...item.imagePaths]..[index] = copy.single;
-    await ensureOwner(item.userId);
-    final box = await Hive.openBox<String>(boxName);
-    final latest = _decode(id, box.get(id));
-    if (latest == null ||
-        jsonEncode(latest.toJson()) != jsonEncode(item.toJson())) {
-      throw ApiException("This draft changed. Please check it again.");
-    }
     final updated = item.copyWith(imagePaths: paths);
     final next = await _missingIndex(updated, updated.uploadedCount);
-    await _save(
-      updated.copyWith(
-        failed: next != null,
-        attempts: 0,
-        clearError: next == null,
-        lastError: next == null ? null : "Photo ${next + 1} is missing.",
-      ),
+    final box = await Hive.openBox<String>(boxName);
+    await ensureOwner(item.userId);
+    if (!_unchanged(box, item)) {
+      throw ApiException("This draft changed. Please check it again.");
+    }
+    final restored = updated.copyWith(
+      failed: next != null,
+      attempts: 0,
+      clearError: next == null,
+      lastError: next == null ? null : "Photo ${next + 1} is missing.",
     );
+    await box.put(id, jsonEncode(restored.toJson()));
   }
 
   Future<QueueSummary> queueSummary() async {
@@ -920,7 +1012,7 @@ class OfflineService {
     final queued = reports.where((entry) => !entry.isCleanupDraft);
     final failed = queued.where((r) => r.failed).toList();
     ({String id, int index})? missing;
-    for (final item in failed.where((r) => r.photoType == "REPORT")) {
+    for (final item in failed) {
       final index = await _missingIndex(item, item.uploadedCount);
       if (index != null) {
         missing = (id: item.id, index: index);

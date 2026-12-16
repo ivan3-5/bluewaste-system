@@ -1,7 +1,7 @@
 import type { AxiosRequestConfig } from "axios";
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import api, { getCurrentWebSession, type SessionRequestOptions } from "@/lib/api";
-import { beginSubmission, finishSubmission, photoUploadId, type ReportSubmission } from "@/lib/report-submission";
+import { beginSubmission, expectedPhotoId, finishSubmission, photoUploadId, retryReportWrite, type ReportSubmission } from "@/lib/report-submission";
 import { MAX_REPORT_PHOTOS } from "@/lib/report-photos";
 import {
   Report,
@@ -145,9 +145,10 @@ export function useCreateReport() {
       const session = getCurrentWebSession();
       if (!session || session.user.id !== ownerId) throw new Error("Please sign in again.");
       const submission = await beginSubmission(ownerId, reportData, photos);
-      const { data } = await api.post<Report>("/reports", {
+      const { data } = await retryReportWrite(() => api.post<Report>("/reports", {
         ...reportData, clientSubmissionId: submission.id,
-      }, reportRequest(session.sessionId, 60000));
+      }, reportRequest(session.sessionId, 60000)));
+      if (typeof data?.id !== "string" || !data.id.trim()) throw new Error("Report creation was not confirmed.");
       return { id: data.id, submission: { ...submission, ownerId } };
     },
     onSuccess: () => {
@@ -244,23 +245,30 @@ export function useUploadReportImages() {
         throw new Error("Please sign in with the original account.");
       }
       for (const [index, file] of files.entries()) {
-        const formData = new FormData();
-        formData.append("images", file);
-        formData.append("type", type);
-        if (type === "CLEANUP") {
-          const uploadId = cleanupUploadIds.get(file) ?? crypto.randomUUID();
-          cleanupUploadIds.set(file, uploadId);
+        const uploadId = type === "CLEANUP"
+          ? cleanupUploadIds.get(file) ?? crypto.randomUUID()
+          : photoUploadId(submission, startIndex + index);
+        if (type === "CLEANUP") cleanupUploadIds.set(file, uploadId);
+        const expected = await expectedPhotoId(reportId, type, session.user.id, uploadId);
+        const { data } = await retryReportWrite(() => {
+          const formData = new FormData();
+          formData.append("images", file);
+          formData.append("type", type);
           formData.append("clientUploadId", uploadId);
-        } else {
-          formData.append("clientUploadId", photoUploadId(submission, startIndex + index));
+          return api.post<(ReportImage & { reportId: string })[]>(
+            `/reports/${reportId}/images`, formData,
+            {
+              ...reportRequest(session.sessionId, 65000),
+              headers: { "Content-Type": "multipart/form-data" },
+            },
+          );
+        });
+        if (getCurrentWebSession()?.sessionId !== session.sessionId) throw new Error("Your session changed.");
+        if (!Array.isArray(data) || data.length !== 1 || data[0]?.id !== expected ||
+            data[0].reportId !== reportId || data[0].type !== type ||
+            (type === "CLEANUP" && data[0].uploadedById !== session.user.id)) {
+          throw new Error("Photo upload was not confirmed. Review the report and retry.");
         }
-        const { data } = await api.post<ReportImage[]>(
-          `/reports/${reportId}/images`, formData,
-          {
-            ...reportRequest(session.sessionId, 65000),
-            headers: { "Content-Type": "multipart/form-data" },
-          },
-        );
         queryClient.setQueryData<Report>(["report", reportId], (report) => {
           if (!report) return report;
           const images = report.images ?? [];

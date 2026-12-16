@@ -31,6 +31,27 @@ beforeEach(() => {
 });
 
 describe("report photos", () => {
+  it("rejects invalid or ambiguous retry keys before storing any bytes", async () => {
+    for (const key of ["", "invalid key", "k".repeat(97), ["a", "b"], null]) {
+      await expect(ReportImageService.addImagesToReport("report", [file], worker, "CLEANUP", key))
+        .rejects.toThrow("Invalid photo retry key");
+    }
+    await expect(ReportImageService.addImagesToReport("report", [file, file], worker, "CLEANUP", "one-key"))
+      .rejects.toThrow("Invalid photo retry key");
+    expect(CloudinaryService.uploadImage).not.toHaveBeenCalled();
+    expect(prismaMock.reportImage.create).not.toHaveBeenCalled();
+  });
+
+  it("uses the same owner-scoped photo identifier as the mobile queue", async () => {
+    const receipt = { id: "c87f0f71-29ad-0f01-7e8a-8c2b7ae2cf08", type: "REPORT", reportId: "report-id" };
+    prismaMock.report.findUnique.mockResolvedValue({ reporterId: "owner", status: "PENDING" } as never);
+    prismaMock.reportImage.findUnique.mockResolvedValue(receipt as never);
+    await expect(ReportImageService.addImagesToReport("report-id", [file],
+      { id: "owner", role: "CITIZEN" }, "REPORT", "citizen-photo-0-0")).resolves.toEqual([receipt]);
+    expect(prismaMock.reportImage.findUnique).toHaveBeenCalledWith({ where: { id: receipt.id } });
+    expect(CloudinaryService.uploadImage).not.toHaveBeenCalled();
+  });
+
   it("checks the current crew twice and credits the actual uploader of team proof", async () => {
     const teammate = { id: "second", role: "FIELD_WORKER", firstName: "Ana", lastName: "Santos" };
     prismaMock.reportImage.count.mockResolvedValue(0);

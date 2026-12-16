@@ -30,8 +30,8 @@ CloudinaryService.uploadImage = async () => ({ publicId: randomUUID(), url: "htt
 CloudinaryService.deleteImage = async () => {};
 const api = (user, method, path) => request(app)[method](path).set("Authorization", "Bearer " + generateToken(user.id, user.id));
 const move = (user, report, status) => api(user, "put", "/reports/" + report.id + "/status").send({ status });
-const upload = (user, report) => api(user, "post", "/reports/" + report.id + "/images")
-  .field("type", "CLEANUP").field("clientUploadId", randomUUID())
+const upload = (user, report, key = randomUUID(), type = "CLEANUP") => api(user, "post", "/reports/" + report.id + "/images")
+  .field("type", type).field("clientUploadId", key)
   .attach("images", Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"), "proof.png");
 const stored = (r) => db.report.findUniqueOrThrow({ where: { id: r.id } });
 
@@ -92,11 +92,16 @@ async function run() {
   await Promise.all([first, second].map((u) => move(u, a, "IN_PROGRESS").expect(200)));
   assert.equal(await db.statusHistory.count({ where: { reportId: a.id, newStatus: "IN_PROGRESS" } }), 1);
   await move(second, a, "CLEANED").expect(409);
-  const { body: [proof] } = await upload(second, a).expect(201);
+  const proofKey = randomUUID();
+  const { body: [proof] } = await upload(second, a, proofKey).expect(201);
+  assert.equal((await upload(second, a, proofKey).expect(201)).body[0].id, proof.id);
+  assert.equal(await db.reportImage.count({ where: { reportId: a.id } }), 1);
   assert.equal(proof.uploadedById, second.id);
   const photoPath = "/reports/" + a.id + "/images/" + proof.id;
   await api(first, "delete", photoPath).expect(403);
   await api(second, "delete", photoPath).expect(204);
+  assert.deepEqual((await upload(second, a, proofKey).expect(201)).body, []);
+  assert.equal(await db.reportImage.count({ where: { reportId: a.id } }), 0);
   assert.equal(await db.activityLog.count({ where: { action: "CLEANUP_PHOTO_REMOVED", userId: second.id } }), 1);
   await upload(second, a).expect(201);
   await Promise.all([first, second].map((u) => move(u, a, "CLEANED").expect(200)));
@@ -171,6 +176,21 @@ async function run() {
     password: "disabled", firstName: "Another", lastName: "Citizen" } });
   await db.webSession.create({ data: { id: other.id, userId: other.id, expiresAt: new Date(Date.now() + 600_000) } });
   assert.notEqual((await submit({}, other).expect(201)).body.id, id);
+  // An interrupted transfer can be retried by multiple clients before the
+  // first acknowledgement arrives. Keep this local test independent of AI.
+  require("../src/services/report-analysis.service").ReportAnalysisService.analyzeReport = async () => {};
+  const photo = (key) => upload(citizen, { id }, key, "REPORT");
+  await photo("invalid key").expect(400);
+  const receipts = await Promise.all(Array.from({ length: 3 }, () => photo("citizen-photo-0-0").expect(201)));
+  const firstId = receipts[0].body[0].id;
+  assert.ok(receipts.every(r => r.body.length === 1 && r.body[0].id === firstId &&
+    r.body[0].reportId === id && r.body[0].type === "REPORT"));
+  assert.equal(await db.reportImage.count({ where: { reportId: id } }), 1);
+  const nextId = (await photo("citizen-photo-1-0").expect(201)).body[0].id;
+  assert.notEqual(nextId, firstId);
+  assert.equal((await photo("citizen-photo-0-0").expect(201)).body[0].id, firstId);
+  assert.equal(await db.reportImage.count({ where: { reportId: id } }), 2);
+  console.log("PASS concurrent citizen uploads, separate slots and removed cleanup proof replay");
   await db.report.update({ where: { id }, data: { isDeleted: true } });
   await submit().expect(409);
   console.log("PASS concurrent submissions, anonymous ownership, key conflicts and deleted reports");

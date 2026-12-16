@@ -1,3 +1,6 @@
+import "dart:convert";
+
+import "package:crypto/crypto.dart";
 import "package:dio/dio.dart";
 import "package:uuid/uuid.dart";
 import "package:flutter_riverpod/flutter_riverpod.dart";
@@ -11,6 +14,25 @@ import "offline_service.dart";
 import "photo_upload.dart";
 
 String reportPhotoUploadId(int index) => "citizen-photo-$index";
+
+// Mirrors ReportImageService.addImagesToReport. The wire key includes
+// uploadReportImages' file suffix even for a single-file request.
+String reportImageId(
+  String reportId,
+  String type,
+  String owner,
+  String wireKey,
+) {
+  final input = jsonEncode([reportId, type, owner, wireKey]);
+  final hex = sha256.convert(utf8.encode(input)).toString();
+  return [
+    hex.substring(0, 8),
+    hex.substring(8, 12),
+    hex.substring(12, 16),
+    hex.substring(16, 20),
+    hex.substring(20, 32),
+  ].join("-");
+}
 
 class ReportService {
   ReportService(
@@ -133,6 +155,7 @@ class ReportService {
       if (segments.isNotEmpty && segments.last == "api") segments.add("v1");
       final response = await _dio.getUri<Map<String, dynamic>>(
         base.replace(pathSegments: [...segments, "reports", reportId]),
+        options: reportWriteOptions(),
       );
       final data = response.data;
       if (data?["id"] != reportId || data?["images"] is! List) {
@@ -183,7 +206,10 @@ class ReportService {
           await offlineService.ensureOwner(item.userId);
           if (created == null) {
             created = await createReportFromData(item.data);
-            item = item.copyWith(remoteReportId: created.id);
+            item = item.copyWith(
+              remoteReportId: created.id,
+              maybeCreated: false,
+            );
             await offlineService.checkpoint(item);
           }
 
@@ -205,14 +231,23 @@ class ReportService {
         } on ApiException catch (error) {
           final willRetry = _canRetrySubmission(error);
           if (willRetry) {
+            if (created == null &&
+                !error.requestNotSent &&
+                error.statusCode != 429) {
+              // A later rejection cannot rule out an earlier committed write.
+              item = item.copyWith(maybeCreated: true);
+            }
             if (retryWindow == null) {
               retryWindow = Stopwatch()..start();
               onRetrying?.call();
             }
 
-            if (created != null && _photoResponseMayBeLost(error)) {
+            if (created != null &&
+                uploaded < photos.length &&
+                _photoResponseMayBeLost(error)) {
               final confirmed = await _confirmUploadedPhoto(
                 created.id,
+                item.userId!,
                 uploaded,
               );
               if (confirmed != null) {
@@ -244,7 +279,7 @@ class ReportService {
 
           // Only discard a staged create after a definitive server rejection.
           final paused = error.statusCode == 401 || error.statusCode == null;
-          if (created == null && !willRetry && !paused) {
+          if (created == null && !item.maybeCreated && !willRetry && !paused) {
             // A definitive rejection leaves the editable form on screen.
             remove = true;
             rethrow;
@@ -252,6 +287,7 @@ class ReportService {
           item = item.copyWith(
             failed: !willRetry && !paused,
             lastError: error.message,
+            retryAt: offlineService.retryDeadline(error, 1),
           );
           return (
             report: null,
@@ -272,35 +308,24 @@ class ReportService {
 
   Future<ReportRecord?> _confirmUploadedPhoto(
     String reportId,
+    String owner,
     int uploaded,
   ) async {
     try {
       final report = await getReportById(reportId);
-      return report.reportPhotoCount > uploaded ? report : null;
+      final expected = reportImageId(
+        reportId,
+        "REPORT",
+        owner,
+        "${reportPhotoUploadId(uploaded)}-0",
+      );
+      return report.images.any((p) => p.type == "REPORT" && p.id == expected)
+          ? report
+          : null;
     } on ApiException {
       // Keep the upload error if the confirmation request also fails.
       return null;
     }
-  }
-
-  Future<ReportRecord?> findSubmittedReport(
-    Map<String, dynamic> data,
-    DateTime startedAt,
-  ) async {
-    final latest = await getMyReports(limit: 20);
-    for (final report in latest.data) {
-      if (report.createdAt.isAfter(
-            startedAt.subtract(const Duration(seconds: 2)),
-          ) &&
-          report.title == data["title"] &&
-          report.description == data["description"] &&
-          report.isAnonymous == (data["isAnonymous"] ?? false) &&
-          (report.latitude - (data["latitude"] as num)).abs() < 1e-6 &&
-          (report.longitude - (data["longitude"] as num)).abs() < 1e-6) {
-        return report;
-      }
-    }
-    return null;
   }
 
   bool _canRetrySubmission(ApiException error) {
@@ -399,7 +424,7 @@ class ReportService {
         "type": type,
         if (clientUploadId != null) "clientUploadId": clientUploadId,
       });
-      await _dio.post<void>(
+      final response = await _dio.post<dynamic>(
         "/reports/$reportId/images",
         data: formData,
         // Allow the deployed upload function's 60-second processing budget.
@@ -407,6 +432,30 @@ class ReportService {
           receiveTimeout: const Duration(seconds: 65),
         ),
       );
+      final owner = currentReportOwner;
+      if (clientUploadId != null && owner != null) {
+        final expected = reportImageId(reportId, type, owner, clientUploadId);
+        final data = response.data;
+        if (data is List && data.isEmpty && type == "CLEANUP") {
+          // The server remembers a worker's explicit removal. Never re-add it.
+          throw ApiException(
+            "This proof was removed. Review the task before retrying.",
+            statusCode: 409,
+          );
+        }
+        if (data is! List ||
+            data.length != 1 ||
+            data.single is! Map ||
+            data.single["id"] != expected ||
+            data.single["type"] != type ||
+            data.single["reportId"] != reportId ||
+            (type == "CLEANUP" && data.single["uploadedById"] != owner)) {
+          throw ApiException(
+            "The server did not confirm this photo.",
+            statusCode: 502,
+          );
+        }
+      }
     } on DioException catch (error) {
       throw ApiException.fromDioError(error);
     }

@@ -1,4 +1,5 @@
 import "dart:async";
+import "dart:convert";
 import "dart:io";
 
 import "package:bluewaste_mobile_flutter/src/core/network/api_exception.dart";
@@ -48,13 +49,32 @@ class _FailingSession extends _Session {
   }
 }
 
+const firstReceipt = {
+  "id": "c87f0f71-29ad-0f01-7e8a-8c2b7ae2cf08",
+  "type": "REPORT",
+  "reportId": "report-id",
+};
+
+Object _responseFor(RequestOptions request) {
+  final form = request.data;
+  if (form is! FormData) return {"id": "report-id"};
+  final key = form.fields
+      .singleWhere((entry) => entry.key == "clientUploadId")
+      .value;
+  return [
+    {...firstReceipt, "id": reportImageId("report-id", "REPORT", "owner", key)},
+  ];
+}
+
 class _Reports extends ReportService {
   _Reports() : super(Dio());
 
   Future<ReportRecord> Function()? onCreate;
   var creates = 0;
   var uploads = 0;
-  var storedPhotos = 0;
+  final storedPhotos = <String>{};
+  bool ignoreUploads = false;
+  bool wrongStatus = false;
   final cleanupAttempts = <String>[];
   final cleanupRequests = <String>[];
   bool dropCleanupResponse = false;
@@ -63,7 +83,9 @@ class _Reports extends ReportService {
 
   ReportRecord get report => ReportRecord.fromJson({
     "id": "report-id",
-    "images": List.generate(storedPhotos, (_) => {"type": "REPORT"}),
+    "images": [
+      for (final id in storedPhotos) {"type": "REPORT", "id": id},
+    ],
   });
 
   @override
@@ -99,7 +121,11 @@ class _Reports extends ReportService {
       return;
     }
     uploads += imagePaths.length;
-    storedPhotos += imagePaths.length;
+    if (!ignoreUploads) {
+      storedPhotos.add(
+        reportImageId(reportId, type, "owner", "$clientUploadId-0"),
+      );
+    }
   }
 
   @override
@@ -116,7 +142,10 @@ class _Reports extends ReportService {
       dropStatusResponse = false;
       throw ApiException("Connection lost", isTimeoutOrNetworkError: true);
     }
-    return ReportRecord.fromJson({"id": reportId, "status": status});
+    return ReportRecord.fromJson({
+      "id": reportId,
+      "status": wrongStatus ? "IN_PROGRESS" : status,
+    });
   }
 
   @override
@@ -131,7 +160,12 @@ class _Reports extends ReportService {
     }
     return PaginatedData(
       data: [report],
-      pagination: const PaginationMeta(page: 1, limit: 100, total: 1, totalPages: 1),
+      pagination: const PaginationMeta(
+        page: 1,
+        limit: 100,
+        total: 1,
+        totalPages: 1,
+      ),
     );
   }
 }
@@ -266,9 +300,10 @@ void main() {
       await service.queueReport(
         data: reportData,
         imagePaths: [photo.path],
+        useReportPhotoUploadIds: true,
         remoteReportId: "report-id",
       );
-      reports.storedPhotos = 1;
+      reports.storedPhotos.add(firstReceipt["id"]!);
 
       final result = await service.syncOfflineReports();
 
@@ -303,8 +338,9 @@ void main() {
   });
 
   test("large photos are resized below the per-request upload limit", () async {
-    final photo = await File("assets/images/logo-final.png")
-        .copy("${directory.path}${Platform.pathSeparator}oversized.png");
+    final photo = await File(
+      "assets/images/logo-final.png",
+    ).copy("${directory.path}${Platform.pathSeparator}oversized.png");
     await photo.writeAsBytes(Uint8List(4 * 1024 * 1024), mode: FileMode.append);
 
     final upload = await prepareUploadPhoto(photo.path);
@@ -313,40 +349,52 @@ void main() {
     expect(upload.contentType.toString(), "image/jpeg");
   });
 
-  test("reporting zones stay available offline and refresh after reconnect", () async {
-    SharedPreferences.setMockInitialValues({});
-    final dio = Dio(BaseOptions(baseUrl: "https://example.test/api"));
-    addTearDown(dio.close);
-    var connected = true;
-    var payload = [
-      {
-        "isActive": true,
-        "coordinates": [
-          {"lat": 7.0, "lng": 125.0},
-          {"lat": 8.0, "lng": 125.0},
-          {"lat": 8.0, "lng": 126.0},
-          {"lat": 7.0, "lng": 126.0},
-        ],
-      },
-    ];
-    dio.interceptors.add(InterceptorsWrapper(onRequest: (request, handler) {
-      if (connected) {
-        handler.resolve(Response(requestOptions: request, data: payload));
-      } else {
-        handler.reject(DioException.connectionError(requestOptions: request, reason: "offline"));
-      }
-    }));
-    final zones = ReportingZones(dio: dio);
-    const point = LatLng(7.3, 125.7);
-    expect(isInsideReportingZones(point, await zones.load()), isTrue);
-    connected = false;
-    expect(isInsideReportingZones(point, await zones.load()), isTrue);
-    connected = true;
-    payload = [];
-    expect(await zones.load(), isEmpty);
-    connected = false;
-    expect(await zones.load(), isEmpty);
-  });
+  test(
+    "reporting zones stay available offline and refresh after reconnect",
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final dio = Dio(BaseOptions(baseUrl: "https://example.test/api"));
+      addTearDown(dio.close);
+      var connected = true;
+      var payload = [
+        {
+          "isActive": true,
+          "coordinates": [
+            {"lat": 7.0, "lng": 125.0},
+            {"lat": 8.0, "lng": 125.0},
+            {"lat": 8.0, "lng": 126.0},
+            {"lat": 7.0, "lng": 126.0},
+          ],
+        },
+      ];
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            if (connected) {
+              handler.resolve(Response(requestOptions: request, data: payload));
+            } else {
+              handler.reject(
+                DioException.connectionError(
+                  requestOptions: request,
+                  reason: "offline",
+                ),
+              );
+            }
+          },
+        ),
+      );
+      final zones = ReportingZones(dio: dio);
+      const point = LatLng(7.3, 125.7);
+      expect(isInsideReportingZones(point, await zones.load()), isTrue);
+      connected = false;
+      expect(isInsideReportingZones(point, await zones.load()), isTrue);
+      connected = true;
+      payload = [];
+      expect(await zones.load(), isEmpty);
+      connected = false;
+      expect(await zones.load(), isEmpty);
+    },
+  );
 
   test(
     "cleanup sync keeps accepted progress and reuses the interrupted photo key",
@@ -376,62 +424,110 @@ void main() {
     },
   );
 
-  test("cleanup drafts stay local and editable until the worker submits", () async {
-    final photo = await File("${directory.path}/proof.jpg").writeAsString("photo");
-    await service.addCleanupDraftPhotos("report-id", [photo.path], uploadedCount: 0);
-    await service.addCleanupDraftPhotos("report-id", [photo.path], uploadedCount: 0);
-    await Hive.close();
+  test(
+    "cleanup drafts stay local and editable until the worker submits",
+    () async {
+      final photo = await File(
+        "${directory.path}/proof.jpg",
+      ).writeAsString("photo");
+      await service.addCleanupDraftPhotos("report-id", [
+        photo.path,
+      ], uploadedCount: 0);
+      await service.addCleanupDraftPhotos("report-id", [
+        photo.path,
+      ], uploadedCount: 0);
+      await Hive.close();
 
-    final summary = await service.queueSummary();
-    expect(summary.total, 0);
-    final paths = summary.cleanupDrafts["report-id"]!;
-    expect(paths.toSet(), hasLength(2));
-    expect((await service.syncOfflineReports()).uploaded, 0);
-    expect(reports.cleanupRequests, isEmpty);
+      final summary = await service.queueSummary();
+      expect(summary.total, 0);
+      final paths = summary.cleanupDrafts["report-id"]!;
+      expect(paths.toSet(), hasLength(2));
+      expect((await service.syncOfflineReports()).uploaded, 0);
+      expect(reports.cleanupRequests, isEmpty);
 
-    await service.removeCleanupDraftPhoto("report-id", paths.first);
-    expect(await File(paths.first).exists(), isFalse);
-    expect(await service.submitCleanup("report-id", hasUploadedProof: false), isNull);
-    expect(reports.cleanupRequests, ["upload", "CLEANED"]);
-    expect(await service.getQueuedReports(), isEmpty);
-  });
+      await service.removeCleanupDraftPhoto("report-id", paths.first);
+      expect(await File(paths.first).exists(), isFalse);
+      expect(
+        await service.submitCleanup("report-id", hasUploadedProof: false),
+        isNull,
+      );
+      expect(reports.cleanupRequests, ["upload", "CLEANED"]);
+      expect(await service.getQueuedReports(), isEmpty);
+    },
+  );
 
   test("a worker can share proof without completing the team task", () async {
-    final photo = await File("${directory.path}/team.jpg").writeAsString("photo");
-    await service.addCleanupDraftPhotos("report-id", [photo.path], uploadedCount: 0);
-    expect(await service.submitCleanup("report-id", hasUploadedProof: false, markCleaned: false), isNull);
+    final photo = await File(
+      "${directory.path}/team.jpg",
+    ).writeAsString("photo");
+    await service.addCleanupDraftPhotos("report-id", [
+      photo.path,
+    ], uploadedCount: 0);
+    expect(
+      await service.submitCleanup(
+        "report-id",
+        hasUploadedProof: false,
+        markCleaned: false,
+      ),
+      isNull,
+    );
     expect(reports.cleanupRequests, ["upload"]);
     expect(await service.getQueuedReports(), isEmpty);
 
-    expect(await service.submitCleanup("report-id", hasUploadedProof: true), isNull);
+    expect(
+      await service.submitCleanup("report-id", hasUploadedProof: true),
+      isNull,
+    );
     expect(reports.cleanupRequests, ["upload", "CLEANED"]);
   });
 
-  test("retries cleanup completion without repeating accepted uploads", () async {
-    final photo = await File("${directory.path}/proof.jpg").writeAsString("photo");
-    await service.addCleanupDraftPhotos("report-id", [photo.path, photo.path], uploadedCount: 0);
-    reports.dropCleanupResponse = true;
-    reports.dropStatusResponse = true;
+  test(
+    "retries cleanup completion without repeating accepted uploads",
+    () async {
+      final photo = await File(
+        "${directory.path}/proof.jpg",
+      ).writeAsString("photo");
+      await service.addCleanupDraftPhotos("report-id", [
+        photo.path,
+        photo.path,
+      ], uploadedCount: 0);
+      reports.dropCleanupResponse = true;
+      reports.dropStatusResponse = true;
 
-    final pending = await service.submitCleanup("report-id", hasUploadedProof: false);
-    expect(pending?.uploadedCount, 1);
-    expect(reports.cleanupRequests, ["upload", "upload"]);
-    expect((await service.queueSummary()).queuedCleanupTaskIds, {"report-id"});
-    await Hive.close();
+      final pending = await service.submitCleanup(
+        "report-id",
+        hasUploadedProof: false,
+      );
+      expect(pending?.uploadedCount, 1);
+      expect(reports.cleanupRequests, ["upload", "upload"]);
+      expect((await service.queueSummary()).queuedCleanupTaskIds, {
+        "report-id",
+      });
+      await Hive.close();
 
-    expect((await service.syncOfflineReports()).offline, isTrue);
-    expect((await service.getQueuedReports()).single.uploadedCount, 2);
-    expect((await service.syncOfflineReports()).uploaded, 1);
-    expect(reports.cleanupRequests, ["upload", "upload", "upload", "CLEANED", "CLEANED"]);
-    expect(await service.getQueuedReports(), isEmpty);
-  });
+      expect((await service.syncOfflineReports()).offline, isTrue);
+      expect((await service.getQueuedReports()).single.uploadedCount, 2);
+      expect((await service.syncOfflineReports()).uploaded, 1);
+      expect(reports.cleanupRequests, [
+        "upload",
+        "upload",
+        "upload",
+        "CLEANED",
+        "CLEANED",
+      ]);
+      expect(await service.getQueuedReports(), isEmpty);
+    },
+  );
 
-  test("previously loaded worker tasks remain available after an offline restart", () async {
-    expect((await service.loadWorkerTasks()).single.id, "report-id");
-    await Hive.close();
-    reports.assignedTasksOffline = true;
-    expect((await service.loadWorkerTasks()).single.id, "report-id");
-  });
+  test(
+    "previously loaded worker tasks remain available after an offline restart",
+    () async {
+      expect((await service.loadWorkerTasks()).single.id, "report-id");
+      await Hive.close();
+      reports.assignedTasksOffline = true;
+      expect((await service.loadWorkerTasks()).single.id, "report-id");
+    },
+  );
 
   test(
     "online submission sends valid photos separately despite a stale offline signal",
@@ -453,7 +549,7 @@ void main() {
               expect(form.files.single.value.filename, "photo.png");
             }
             handler.resolve(
-              Response(requestOptions: request, data: {"id": "report-id"}),
+              Response(requestOptions: request, data: _responseFor(request)),
             );
           },
         ),
@@ -511,7 +607,7 @@ void main() {
               creates++;
             }
             handler.resolve(
-              Response(requestOptions: request, data: {"id": "report-id"}),
+              Response(requestOptions: request, data: _responseFor(request)),
             );
           },
         ),
@@ -572,7 +668,11 @@ void main() {
           }
           await Future<void>.delayed(const Duration(milliseconds: 300));
         }
-        response.write('{"id":"report-id","images":[]}');
+        response.write(
+          request.uri.path.endsWith("/images")
+              ? jsonEncode([firstReceipt])
+              : '{"id":"report-id","images":[]}',
+        );
         await response.close();
       });
       final dio = Dio(
@@ -628,9 +728,7 @@ void main() {
                 requestOptions: request,
                 data: {
                   "id": "report-id",
-                  "images": [
-                    if (request.method == "GET") {"type": "REPORT"},
-                  ],
+                  "images": [if (request.method == "GET") firstReceipt],
                 },
               ),
             );
@@ -696,12 +794,12 @@ void main() {
             handler.resolve(
               Response(
                 requestOptions: request,
-                data: {
-                  "id": "report-id",
-                  "images": [
-                    if (stored) {"type": "REPORT"},
-                  ],
-                },
+                data: request.data is FormData
+                    ? [firstReceipt]
+                    : {
+                        "id": "report-id",
+                        "images": [if (stored) firstReceipt],
+                      },
               ),
             );
           },
@@ -728,33 +826,54 @@ void main() {
     },
   );
 
-  test("a lost create response survives restart without a location lookup", () async {
-    final dio = Dio(BaseOptions(baseUrl: "https://example.test/api"));
-    addTearDown(dio.close);
-    final keys = <String>[];
-    dio.interceptors.add(InterceptorsWrapper(onRequest: (request, handler) {
-      if (request.method == "POST") {
-        keys.add(request.data["clientSubmissionId"] as String);
-        if (keys.length == 1) {
-          handler.reject(DioException.receiveTimeout(
-            timeout: const Duration(seconds: 30),
-            requestOptions: request,
-          ));
-          return;
-        }
-      } else {
-        expect(request.path, endsWith("/reports/report-id"));
-      }
-      handler.resolve(Response(requestOptions: request, data: {"id": "report-id", "images": []}));
-    }));
-    final api = ReportService(dio, submissionRetryWindow: Duration.zero);
-    await api.submitFullReport(data: submissionData, images: [], offlineService: service);
-    expect((await service.getQueuedReports()).single.data["clientSubmissionId"], keys.first);
-    final restarted = OfflineService(api, _Session());
-    addTearDown(restarted.dispose);
-    expect((await restarted.syncOfflineReports()).uploaded, 1);
-    expect(keys, [keys.first, keys.first]);
-  });
+  test(
+    "a lost create response survives restart without a location lookup",
+    () async {
+      final dio = Dio(BaseOptions(baseUrl: "https://example.test/api"));
+      addTearDown(dio.close);
+      final keys = <String>[];
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            if (request.method == "POST") {
+              keys.add(request.data["clientSubmissionId"] as String);
+              if (keys.length == 1) {
+                handler.reject(
+                  DioException.receiveTimeout(
+                    timeout: const Duration(seconds: 30),
+                    requestOptions: request,
+                  ),
+                );
+                return;
+              }
+            } else {
+              expect(request.path, endsWith("/reports/report-id"));
+            }
+            handler.resolve(
+              Response(
+                requestOptions: request,
+                data: {"id": "report-id", "images": []},
+              ),
+            );
+          },
+        ),
+      );
+      final api = ReportService(dio, submissionRetryWindow: Duration.zero);
+      await api.submitFullReport(
+        data: submissionData,
+        images: [],
+        offlineService: service,
+      );
+      expect(
+        (await service.getQueuedReports()).single.data["clientSubmissionId"],
+        keys.first,
+      );
+      final restarted = OfflineService(api, _Session());
+      addTearDown(restarted.dispose);
+      expect((await restarted.syncOfflineReports()).uploaded, 1);
+      expect(keys, [keys.first, keys.first]);
+    },
+  );
 
   for (final responseLost in [false, true]) {
     test(
@@ -791,7 +910,7 @@ void main() {
                 }
               }
               handler.resolve(
-                Response(requestOptions: request, data: {"id": "report-id"}),
+                Response(requestOptions: request, data: _responseFor(request)),
               );
             },
           ),
@@ -876,7 +995,7 @@ void main() {
         ],
         useReportPhotoUploadIds: true,
       );
-      reports.storedPhotos = 1;
+      reports.storedPhotos.add(firstReceipt["id"]!);
       final entry = (await service.getQueuedReports()).single;
       await File(entry.imagePaths.last).delete();
       expect((await service.syncOfflineReports()).failed, 1);
@@ -989,6 +1108,384 @@ void main() {
       expect((await service.syncOfflineReports()).uploaded, 1);
       expect(reports.creates, 1);
       expect(reports.uploads, 1);
+    },
+  );
+
+  test(
+    "server photo count cannot confirm an unrelated or missing upload",
+    () async {
+      await service.queueReport(
+        data: submissionData,
+        imagePaths: ["assets/images/logo-final.png"],
+        useReportPhotoUploadIds: true,
+        remoteReportId: "report-id",
+      );
+      final item = (await service.getQueuedReports()).single;
+      reports.storedPhotos.add("unrelated-photo");
+      reports.ignoreUploads = true;
+      expect((await service.syncOfflineReports()).uploaded, 0);
+      expect(reports.uploads, 1);
+      final pending = (await service.getQueuedReports()).single;
+      expect(pending.uploadedCount, 0);
+      expect(await File(item.imagePaths.single).exists(), isTrue);
+      await Hive.close();
+      final later = OfflineService(
+        reports,
+        _Session(),
+        now: () => DateTime.now().add(const Duration(minutes: 2)),
+      );
+      addTearDown(later.dispose);
+      reports.ignoreUploads = false;
+      expect((await later.syncOfflineReports()).uploaded, 1);
+      expect(reports.storedPhotos, contains(firstReceipt["id"]));
+      expect(reports.creates, 0);
+    },
+  );
+
+  test(
+    "an ambiguous legacy creation is kept byte-for-byte across retries",
+    () async {
+      final box = await Hive.openBox<String>(OfflineService.boxName);
+      const raw =
+          '{"id":"1234","userId":"owner","maybeCreated":true,"data":{"title":"Old"},"imagePaths":[]}';
+      await box.put("1234", raw);
+      await service.queueReport(data: submissionData, imagePaths: []);
+      await service.retryFailed();
+      await service.discardFailed();
+      expect(reports.creates, 1);
+      expect((await service.queueSummary()).needsRecovery, isTrue);
+      await Hive.close();
+      expect(
+        (await Hive.openBox<String>(OfflineService.boxName)).get("1234"),
+        raw,
+      );
+    },
+  );
+
+  test(
+    "older unmatched photos are held without guessing or duplicating",
+    () async {
+      await service.queueReport(
+        data: submissionData,
+        remoteReportId: "report-id",
+        imagePaths: ["assets/images/logo-final.png"],
+      );
+      reports.storedPhotos.add("unkeyed-photo");
+      expect((await service.syncOfflineReports()).failed, 1);
+      expect(reports.uploads, 0);
+      final entry = (await service.getQueuedReports()).single;
+      expect(await File(entry.imagePaths.single).exists(), isTrue);
+      expect(entry.lastError, contains("review"));
+    },
+  );
+
+  test(
+    "retry-after survives a restart and a reconnect without changing the key",
+    () async {
+      var clock = DateTime.utc(2026, 12, 16);
+      final sync = OfflineService(reports, _Session(), now: () => clock);
+      addTearDown(sync.dispose);
+      await sync.queueReport(data: submissionData, imagePaths: []);
+      reports.onCreate = () async => throw ApiException(
+        "Slow down",
+        statusCode: 429,
+        retryAfter: const Duration(seconds: 120),
+      );
+      expect((await sync.syncOfflineReports()).remaining, 1);
+      final saved = (await sync.getQueuedReports()).single;
+      expect(saved.retryAt, clock.add(const Duration(seconds: 120)));
+      expect(saved.attempts, 0);
+      await Hive.close();
+      final restarted = OfflineService(reports, _Session(), now: () => clock);
+      addTearDown(restarted.dispose);
+      clock = clock.add(const Duration(seconds: 119));
+      reports.onCreate = null;
+      await restarted.syncOfflineReports();
+      expect(reports.creates, 1);
+      expect((await restarted.getQueuedReports()).single.data, saved.data);
+      clock = clock.add(const Duration(seconds: 1));
+      expect((await restarted.syncOfflineReports()).uploaded, 1);
+      expect(reports.creates, 2);
+    },
+  );
+
+  test(
+    "long server outages back off and still recover automatically",
+    () async {
+      var clock = DateTime.utc(2026, 12, 16);
+      final sync = OfflineService(reports, _Session(), now: () => clock);
+      addTearDown(sync.dispose);
+      await sync.queueReport(data: submissionData, imagePaths: []);
+      reports.onCreate = () async =>
+          throw ApiException("Offline", statusCode: 503);
+      for (final seconds in [30, 60, 120, 240, 480, 960, 960]) {
+        expect((await sync.syncOfflineReports()).remaining, 1);
+        final pending = (await sync.getQueuedReports()).single;
+        clock = clock.add(Duration(seconds: seconds));
+        expect(pending.retryAt, clock);
+        expect(pending.failed, isFalse);
+      }
+      reports.onCreate = null;
+      expect((await sync.syncOfflineReports()).uploaded, 1);
+      expect(reports.creates, 8);
+    },
+  );
+
+  test(
+    "replacing missing cleanup proof keeps the confirmed prefix and task",
+    () async {
+      final id = await service.queueReport(
+        data: {"completeCleanup": true},
+        photoType: "CLEANUP",
+        imagePaths: [
+          "assets/images/logo-final.png",
+          "assets/images/logo-final.png",
+        ],
+        remoteReportId: "report-id",
+        uploadedCount: 1,
+      );
+      final item = (await service.getQueuedReports()).single;
+      await File(item.imagePaths.last).delete();
+      expect((await service.syncOfflineReports()).failed, 1);
+      expect((await service.queueSummary()).missingPhoto, (id: id, index: 1));
+      await service.restorePhoto(id, 1, "assets/images/logo-final.png");
+      await service.discardFailed(confirmed: [item.copyWith(failed: true)]);
+      await Hive.close();
+      final restored = (await service.getQueuedReports()).single;
+      expect(restored.uploadedCount, 1);
+      expect(restored.remoteReportId, item.remoteReportId);
+      expect(restored.completesCleanup, isTrue);
+      expect((await service.syncOfflineReports()).uploaded, 1);
+      expect(reports.cleanupAttempts, ["$id-1"]);
+      expect(reports.cleanupRequests, ["upload", "CLEANED"]);
+    },
+  );
+
+  test(
+    "unconfirmed cleanup status retains proof for completion retry",
+    () async {
+      await service.queueReport(
+        data: {"completeCleanup": true},
+        photoType: "CLEANUP",
+        imagePaths: ["assets/images/logo-final.png"],
+        remoteReportId: "report-id",
+      );
+      reports.wrongStatus = true;
+      expect((await service.syncOfflineReports()).uploaded, 0);
+      final item = (await service.getQueuedReports()).single;
+      expect(item.uploadedCount, 1);
+      expect(await File(item.imagePaths.single).exists(), isTrue);
+      reports.wrongStatus = false;
+      final later = OfflineService(
+        reports,
+        _Session(),
+        now: () => DateTime.now().add(const Duration(minutes: 2)),
+      );
+      addTearDown(later.dispose);
+      expect((await later.syncOfflineReports()).uploaded, 1);
+      expect(reports.cleanupRequests, ["upload", "CLEANED", "CLEANED"]);
+    },
+  );
+
+  test(
+    "a wrong acknowledgement and unrelated server photo keep the foreground file",
+    () async {
+      final dio = Dio(BaseOptions(baseUrl: "https://example.test/api"));
+      addTearDown(dio.close);
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            final wrong = {...firstReceipt, "id": "another-photo"};
+            handler.resolve(
+              Response(
+                requestOptions: request,
+                data: request.data is FormData
+                    ? [wrong]
+                    : {
+                        "id": "report-id",
+                        "images": [wrong],
+                      },
+              ),
+            );
+          },
+        ),
+      );
+      final result =
+          await ReportService(
+            dio,
+            submissionRetryWindow: Duration.zero,
+          ).submitFullReport(
+            data: submissionData,
+            images: [XFile("assets/images/logo-final.png")],
+            offlineService: service,
+          );
+      expect(result.report, isNull);
+      final item = (await service.getQueuedReports()).single;
+      expect(item.uploadedCount, 0);
+      expect(item.remoteReportId, "report-id");
+      expect(await File(item.imagePaths.single).exists(), isTrue);
+    },
+  );
+
+  test(
+    "a rejection after a lost create response preserves the original retry key",
+    () async {
+      final dio = Dio(BaseOptions(baseUrl: "https://example.test/api"));
+      addTearDown(dio.close);
+      final keys = <String>[];
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            keys.add(request.data["clientSubmissionId"] as String);
+            handler.reject(
+              keys.length == 1
+                  ? DioException.receiveTimeout(
+                      timeout: const Duration(seconds: 5),
+                      requestOptions: request,
+                    )
+                  : DioException.badResponse(
+                      statusCode: 409,
+                      requestOptions: request,
+                      response: Response(
+                        requestOptions: request,
+                        statusCode: 409,
+                      ),
+                    ),
+            );
+          },
+        ),
+      );
+      final api = ReportService(
+        dio,
+        submissionRetryDelay: const Duration(milliseconds: 1),
+      );
+      final result = await api.submitFullReport(
+        data: submissionData,
+        images: [XFile("assets/images/logo-final.png")],
+        offlineService: service,
+      );
+      expect(result.photoError, isNotNull);
+      await Hive.close();
+      final saved = (await service.getQueuedReports()).single;
+      expect(saved.failed, isTrue);
+      expect(saved.maybeCreated, isTrue);
+      expect(keys, [
+        saved.data["clientSubmissionId"],
+        saved.data["clientSubmissionId"],
+      ]);
+      expect(await File(saved.imagePaths.single).exists(), isTrue);
+    },
+  );
+
+  test(
+    "discard confirmation cannot remove subsequently failed or restored entries",
+    () async {
+      await service.queueReport(
+        data: submissionData,
+        imagePaths: ["assets/images/logo-final.png"],
+      );
+      final original = (await service.getQueuedReports()).single;
+      await File(original.imagePaths.single).delete();
+      await service.syncOfflineReports();
+      final confirmed = await service.getQueuedReports();
+      expect(confirmed.single.failed, isTrue);
+      await service.restorePhoto(
+        original.id,
+        0,
+        "assets/images/logo-final.png",
+      );
+      await service.queueReport(
+        data: submissionData,
+        imagePaths: [],
+        failed: true,
+      );
+      await service.discardFailed(confirmed: confirmed);
+      final entries = await service.getQueuedReports();
+      expect(entries, hasLength(2));
+      expect(
+        await File(
+          entries.singleWhere((e) => e.id == original.id).imagePaths.single,
+        ).exists(),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    "an unversioned queue and version 1 draft survive upgrade together",
+    () async {
+      final box = await Hive.openBox<String>(OfflineService.boxName);
+      final photo = await File(
+        "assets/images/logo-final.png",
+      ).copy("${directory.path}/legacy.png");
+      final draft = jsonEncode({
+        "id": "old-draft",
+        "schemaVersion": 1,
+        "userId": "owner",
+        "data": {"cleanupDraft": true},
+        "photoType": "CLEANUP",
+        "remoteReportId": "task",
+        "imagePaths": [photo.path],
+      });
+      await box.put("old-draft", draft);
+      const key = "cc462bd0-6633-4917-b878-f089cf0ccc46";
+      await box.put(
+        "12345",
+        jsonEncode({
+          "id": "12345",
+          "userId": "owner",
+          "data": {...submissionData, "clientSubmissionId": key},
+          "imagePaths": [photo.path],
+          "useReportPhotoUploadIds": true,
+        }),
+      );
+      await Hive.close();
+      reports.onCreate = () async =>
+          throw ApiException("Offline", isTimeoutOrNetworkError: true);
+      expect((await service.syncOfflineReports()).offline, isTrue);
+      await Hive.close();
+      final saved = (await service.getQueuedReports()).singleWhere(
+        (e) => e.id == "12345",
+      );
+      expect(saved.data["clientSubmissionId"], key);
+      reports.onCreate = null;
+      expect((await service.syncOfflineReports()).uploaded, 1);
+      final reopened = await Hive.openBox<String>(OfflineService.boxName);
+      expect(reopened.get("old-draft"), draft);
+      expect(
+        await photo.readAsBytes(),
+        await File("assets/images/logo-final.png").readAsBytes(),
+      );
+    },
+  );
+
+  test(
+    "a removed cleanup receipt never completes a task or deletes local proof",
+    () async {
+      final dio = Dio(BaseOptions(baseUrl: "https://example.test/api"));
+      addTearDown(dio.close);
+      final sync = OfflineService(ReportService(dio), _Session());
+      addTearDown(sync.dispose);
+      final calls = <String>[];
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            calls.add(request.method);
+            handler.resolve(Response(requestOptions: request, data: []));
+          },
+        ),
+      );
+      await sync.queueReport(
+        data: {"completeCleanup": true},
+        photoType: "CLEANUP",
+        imagePaths: ["assets/images/logo-final.png"],
+        remoteReportId: "report-id",
+      );
+      expect((await sync.syncOfflineReports()).failed, 1);
+      final saved = (await sync.getQueuedReports()).single;
+      expect(saved.uploadedCount, 0);
+      expect(await File(saved.imagePaths.single).exists(), isTrue);
+      expect(calls, ["POST"]);
     },
   );
 

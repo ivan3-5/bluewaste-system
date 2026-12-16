@@ -400,7 +400,7 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
       if (submission.report != null) {
         _startSuccessCountdown();
       } else if (submission.photoError case final error?) {
-        _showMessage("Report created, but photo upload failed. $error");
+        _showMessage("Report saved on this phone. Sync needs attention. $error");
       } else {
         _showMessage(
           "The upload did not finish in time. Your report is saved on this phone and will retry automatically.",
