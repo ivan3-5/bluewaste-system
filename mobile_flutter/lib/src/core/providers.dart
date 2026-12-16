@@ -1,3 +1,5 @@
+import "dart:async";
+
 import "package:dio/dio.dart";
 import "package:flutter_riverpod/flutter_riverpod.dart";
 
@@ -18,6 +20,18 @@ const _authPaths = [
   "/auth/refresh",
   "/auth/logout",
 ];
+
+// Capture the queue owner before any asynchronous image preparation. Dio's
+// queued interceptor can run later, after another user has signed in.
+final _reportOwner = Object();
+
+Future<T> withReportOwner<T>(String owner, Future<T> Function() send) =>
+    runZoned(send, zoneValues: {_reportOwner: owner});
+
+Options reportWriteOptions({Duration? receiveTimeout}) => Options(
+  receiveTimeout: receiveTimeout,
+  extra: {"reportOwner": Zone.current[_reportOwner]},
+);
 
 final dioProvider = Provider<Dio>((ref) {
   final storage = ref.watch(sessionStorageProvider);
@@ -67,6 +81,21 @@ final dioProvider = Provider<Dio>((ref) {
             throw StateError("Unexpected API origin");
           }
           final token = await storage.readToken();
+          final owner = options.extra["reportOwner"];
+          if (owner != null &&
+              (token == null ||
+                  token.isEmpty ||
+                  (await storage.readUserJson())?["id"] != owner ||
+                  token != await storage.readToken())) {
+            handler.reject(
+              DioException(
+                requestOptions: options,
+                type: DioExceptionType.cancel,
+                error: "Account changed during upload",
+              ),
+            );
+            return;
+          }
           if (token != null && token.isNotEmpty) {
             options.headers["Authorization"] = "Bearer $token";
           }

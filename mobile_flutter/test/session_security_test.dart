@@ -60,6 +60,26 @@ void main() {
     api.httpClientAdapter = adapter;
   });
 
+  test(
+    "a queued report write stays bound to the account that prepared it",
+    () async {
+      final options = await withReportOwner(
+        "previous-user",
+        () async => reportWriteOptions(),
+      );
+      await expectLater(
+        api.post("/reports", options: options),
+        throwsA(isA<DioException>()),
+      );
+      expect(adapter.requests, isEmpty);
+      await withReportOwner(
+        "first-user",
+        () => api.post("/reports", options: reportWriteOptions()),
+      );
+      expect(adapter.requests.single.headers["Authorization"], "Bearer first");
+    },
+  );
+
   test("blocks unrelated hosts before forwarding credentials", () async {
     await expectLater(
       api.get("https://unrelated.invalid/api"),

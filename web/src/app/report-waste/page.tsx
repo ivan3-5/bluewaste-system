@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Image from "next/image";
+import type { ReportSubmission } from "@/lib/report-submission";
 import { useAuth } from "@/providers/AuthProvider";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -35,6 +36,7 @@ interface ReportAnalysisResult {
   hasWaste: boolean;
   severity: DbSeverity | null;
   reportId: string;
+  submission: ReportSubmission & { ownerId: string };
   cached?: boolean;
 }
 
@@ -168,6 +170,8 @@ export default function ReportWastePage() {
   const finishPhotoUpload = async (report: ReportAnalysisResult) => {
     await uploadImages.mutateAsync({
       reportId: report.reportId,
+      submission: report.submission,
+      startIndex: uploadedCount,
       files: photos.slice(uploadedCount),
       type: "REPORT",
       onUploaded: () => setUploadedCount((count) => count + 1),
@@ -269,6 +273,8 @@ export default function ReportWastePage() {
         ? "Waste report"
         : `Waste report - ${rawCategoryLabel}`;
       const createdReport = await createReport.mutateAsync({
+        ownerId: user?.id ?? "",
+        photos,
         title: reportTitle,
         description: description.trim(),
         category: data.hasWaste ? "with_waste" : "no_waste",
@@ -290,6 +296,7 @@ export default function ReportWastePage() {
         hasWaste: data.hasWaste === true,
         severity: data.severity,
         reportId: createdReport.id,
+        submission: createdReport.submission,
         cached: data.cached === true,
       };
       setSavedReport(report);

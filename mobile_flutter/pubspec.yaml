@@ -1,7 +1,7 @@
 name: bluewaste_mobile_flutter
 description: Flutter replacement mobile app for BlueWaste System
 publish_to: "none"
-version: 1.3.0+4
+version: 1.4.0+5
 
 environment:
   sdk: ">=3.8.0 <4.0.0"

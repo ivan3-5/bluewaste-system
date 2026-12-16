@@ -31,6 +31,13 @@ class _Session extends SessionStorage {
   Future<Map<String, dynamic>> readUserJson() async => {"id": "owner"};
 }
 
+class _SwitchingSession extends _Session {
+  String? owner = "owner";
+
+  @override
+  Future<Map<String, dynamic>> readUserJson() async => {"id": owner};
+}
+
 class _FailingSession extends _Session {
   var reads = 0;
 
@@ -822,6 +829,166 @@ void main() {
       );
       expect(reports.creates, 0);
       expect(await service.getQueuedReports(), isEmpty);
+    },
+  );
+
+  test(
+    "a staged report survives termination before the first response",
+    () async {
+      final staged = await service.stageSubmission(
+        {
+          ...submissionData,
+          "clientSubmissionId": "cc462bd0-6633-4917-b878-f089cf0ccc46",
+        },
+        ["assets/images/logo-final.png"],
+        (path) async {
+          await prepareUploadPhoto(path);
+        },
+      );
+      expect((await service.syncOfflineReports()).uploaded, 0);
+      expect(reports.creates, 0);
+      expect(staged.imagePaths.single, contains("offline_reports"));
+      await Hive.close();
+      final restarted = OfflineService(reports, _Session());
+      addTearDown(restarted.dispose);
+      final recovered = (await restarted.getQueuedReports()).single;
+      expect(
+        recovered.data["clientSubmissionId"],
+        staged.data["clientSubmissionId"],
+      );
+      expect(await File(recovered.imagePaths.single).exists(), isTrue);
+      expect((await restarted.syncOfflineReports()).uploaded, 1);
+      expect(reports.creates, 1);
+      expect(reports.uploads, 1);
+      expect(await File(recovered.imagePaths.single).exists(), isFalse);
+    },
+  );
+
+  test(
+    "recovering an unconfirmed photo resumes the same remote report",
+    () async {
+      final id = await service.queueReport(
+        data: submissionData,
+        remoteReportId: "report-id",
+        imagePaths: [
+          "assets/images/logo-final.png",
+          "assets/images/logo-final.png",
+        ],
+        useReportPhotoUploadIds: true,
+      );
+      reports.storedPhotos = 1;
+      final entry = (await service.getQueuedReports()).single;
+      await File(entry.imagePaths.last).delete();
+      expect((await service.syncOfflineReports()).failed, 1);
+      expect((await service.queueSummary()).missingPhoto, (id: id, index: 1));
+      await service.restorePhoto(id, 1, "assets/images/logo-final.png");
+      expect((await service.syncOfflineReports()).uploaded, 1);
+      expect(reports.creates, 0);
+      expect(reports.uploads, 1);
+    },
+  );
+
+  test(
+    "unreadable and future records survive a healthy sync and restart",
+    () async {
+      final box = await Hive.openBox<String>(OfflineService.boxName);
+      const raw = '{"id":"111","data":"old-format","imagePaths":[]}';
+      const future =
+          '{"schemaVersion":99,"id":"222","data":{},"userId":"owner","imagePaths":[]}';
+      final photo = File("${directory.path}/offline_reports/111/image.png");
+      await photo.create(recursive: true);
+      await photo.writeAsString("original");
+      await box.put("111", raw);
+      await box.put("222", future);
+      await service.queueReport(data: submissionData, imagePaths: []);
+      expect((await service.syncOfflineReports()).uploaded, 1);
+      await Hive.close();
+      final reopened = await Hive.openBox<String>(OfflineService.boxName);
+      expect((await service.queueSummary()).needsRecovery, isTrue);
+      expect(reopened.get("111"), raw);
+      expect(reopened.get("222"), future);
+      expect(await photo.readAsString(), "original");
+    },
+  );
+
+  test(
+    "unowned and other accounts' items cannot sync, retry or be discarded",
+    () async {
+      final box = await Hive.openBox<String>(OfflineService.boxName);
+      const raw = '{"id":"111","data":{},"imagePaths":[]}';
+      const failed = '{"id":"222","data":{},"imagePaths":[],"failed":true}';
+      const other =
+          '{"id":"333","userId":"other","data":{},"imagePaths":[],"failed":true}';
+      await box.putAll({"111": raw, "222": failed, "333": other});
+      await service.retryFailed();
+      await service.discardFailed();
+      expect(reports.creates, 0);
+      expect(box.toMap(), {"111": raw, "222": failed, "333": other});
+      expect((await service.queueSummary()).total, 0);
+      final session = _SwitchingSession()..owner = null;
+      final unsigned = OfflineService(reports, session);
+      addTearDown(unsigned.dispose);
+      await expectLater(
+        unsigned.queueReport(data: submissionData, imagePaths: []),
+        throwsA(isA<ApiException>()),
+      );
+    },
+  );
+
+  test("switching accounts while creating stops the next write", () async {
+    final session = _SwitchingSession();
+    final sync = OfflineService(reports, session);
+    addTearDown(sync.dispose);
+    await sync.queueReport(
+      data: submissionData,
+      imagePaths: ["assets/images/logo-final.png"],
+    );
+    reports.onCreate = () async {
+      session.owner = "other";
+      return reports.report;
+    };
+    await sync.syncOfflineReports();
+    expect(reports.uploads, 0);
+    expect((await sync.queueSummary()).total, 0);
+    await sync.discardFailed();
+    expect((await sync.getQueuedReports()), isEmpty);
+    session.owner = "owner";
+    expect((await sync.getQueuedReports()).single.remoteReportId, "report-id");
+    expect((await sync.syncOfflineReports()).uploaded, 1);
+    expect(reports.creates, 1);
+  });
+
+  test(
+    "lost local photo never creates a partial report or disappears on retry",
+    () async {
+      await expectLater(
+        service.queueReport(
+          data: submissionData,
+          imagePaths: ["${directory.path}/absent.jpg"],
+        ),
+        throwsA(isA<ApiException>()),
+      );
+      await service.queueReport(
+        data: submissionData,
+        imagePaths: ["assets/images/logo-final.png"],
+      );
+      final item = (await service.getQueuedReports()).single;
+      await File(item.imagePaths.single).delete();
+      await service.syncOfflineReports();
+      await service.retryFailed();
+      expect(reports.creates, 0);
+      expect(
+        (await service.getQueuedReports()).single.imagePaths,
+        item.imagePaths,
+      );
+      expect((await service.queueSummary()).missingPhoto, (
+        id: item.id,
+        index: 0,
+      ));
+      await service.restorePhoto(item.id, 0, "assets/images/logo-final.png");
+      expect((await service.syncOfflineReports()).uploaded, 1);
+      expect(reports.creates, 1);
+      expect(reports.uploads, 1);
     },
   );
 

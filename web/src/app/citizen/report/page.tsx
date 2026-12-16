@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
+import type { ReportSubmission } from "@/lib/report-submission";
 import { useAuth } from "@/providers/AuthProvider";
 import { useCreateReport, useUploadReportImages } from "@/hooks/useReports";
 import { dbSeverityToAiLabel, formatWasteAnalysis, isStrongerPhoto, parseYoloSeverity, severityFromWasteCount, type DbSeverity } from "@/lib/severity";
@@ -195,7 +196,10 @@ export default function SubmitReportPage() {
   const imageFile = photos[0] ?? null;
   const previewPhoto = selectedPhoto ?? imageFile;
   const imagePreview = usePhotoUrl(previewPhoto);
-  const [savedReportId, setSavedReportId] = useState<string | null>(null);
+  const [saved, setSaved] = useState<{
+    id: string;
+    submission: ReportSubmission & { ownerId: string };
+  } | null>(null);
   const [uploadedCount, setUploadedCount] = useState(0);
   const [location, setLocation] = useState<{ lat: number; lng: number } | null>(
     null,
@@ -211,7 +215,7 @@ export default function SubmitReportPage() {
   const [locationError, setLocationError] = useState("");
   const [locationStatus, setLocationStatus] = useState("");
 
-  const { photoAnalysis, retryPhoto, clearPhotoAnalysis } = useReportPhotoAnalysis(photos, !!token && !savedReportId, analyzeWasteImage);
+  const { photoAnalysis, retryPhoto, clearPhotoAnalysis } = useReportPhotoAnalysis(photos, !!token && !saved, analyzeWasteImage);
   const isAnalyzing = photos.some((photo) => !photoAnalysis.has(photo));
   const analysisReady = photos.length > 0 && photos.every((photo) => !!photoAnalysis.get(photo)?.result);
   // Use the strongest single view because different angles can show the same waste.
@@ -330,7 +334,7 @@ export default function SubmitReportPage() {
   const handleFileInput = (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
     event.target.value = "";
-    if (!files.length || isSubmitting || savedReportId) return;
+    if (!files.length || isSubmitting || saved) return;
 
     const selection = selectReportPhotos(files, MAX_REPORT_PHOTOS - photos.length);
     setFileError(selection.error);
@@ -420,9 +424,11 @@ export default function SubmitReportPage() {
     };
   }
 
-  const finishPhotoUpload = async (reportId: string) => {
+  const finishPhotoUpload = async (report: NonNullable<typeof saved>) => {
     await uploadImages.mutateAsync({
-      reportId,
+      reportId: report.id,
+      submission: report.submission,
+      startIndex: uploadedCount,
       files: photos.slice(uploadedCount),
       type: "REPORT",
       onUploaded: () => setUploadedCount((count) => count + 1),
@@ -432,11 +438,11 @@ export default function SubmitReportPage() {
   };
 
   const retryPhotoUpload = async () => {
-    if (!savedReportId || isSubmitting) return;
+    if (!saved || isSubmitting) return;
     setIsSubmitting(true);
     setSubmitError("");
     try {
-      await finishPhotoUpload(savedReportId);
+      await finishPhotoUpload(saved);
     } catch (error) {
       setSubmitError(getApiErrorMessage(error, "Failed to upload photos. Please try again."));
     } finally {
@@ -446,7 +452,7 @@ export default function SubmitReportPage() {
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (isSubmitting || savedReportId) return;
+    if (isSubmitting || saved) return;
 
     if (!token) {
       setSubmitError("You need to log in before submitting a report.");
@@ -508,6 +514,8 @@ export default function SubmitReportPage() {
       const severityToSave = analysisResult?.severity ?? null;
 
       const report = await createReport.mutateAsync({
+        ownerId: user?.id ?? "",
+        photos,
         title: reportTitle,
         description: trimmedDescription,
         category: selectedCategory,
@@ -527,8 +535,8 @@ export default function SubmitReportPage() {
           : null,
       });
 
-      setSavedReportId(report.id);
-      await finishPhotoUpload(report.id);
+      setSaved(report);
+      await finishPhotoUpload(report);
     } catch (error: any) {
       if (error?.response?.status === 401) {
         setSubmitError("Session expired. Please log in and try again.");
@@ -544,7 +552,7 @@ export default function SubmitReportPage() {
     }
   };
 
-  if (savedReportId && !isSubmittedSuccess) {
+  if (saved && !isSubmittedSuccess) {
     return (
       <div className="mx-auto mt-8 w-full max-w-lg space-y-4 rounded-2xl border bg-white p-6 shadow-sm">
         <h2 className="text-xl font-bold">Upload Report Photos</h2>
@@ -601,7 +609,7 @@ export default function SubmitReportPage() {
                 setCountdownSeconds(3);
                 setPhotos([]);
                 setSelectedPhoto(null);
-                setSavedReportId(null);
+                setSaved(null);
                 setUploadedCount(0);
                 resetPrimaryAnalysis();
                 setLocationConfirmed(false);

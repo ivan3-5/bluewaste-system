@@ -1,4 +1,6 @@
 import "package:flutter/material.dart";
+import "package:image_picker/image_picker.dart";
+import "../../../../core/network/api_exception.dart";
 import "package:flutter_riverpod/flutter_riverpod.dart";
 
 import "../../../../core/theme/app_colors.dart";
@@ -45,8 +47,8 @@ class _PendingReportsBannerState extends ConsumerState<PendingReportsBanner> {
           widget.cleanupPhotos
               ? "Cleanup changes synced."
               : result.uploaded == 1
-                  ? "Report uploaded and confirmed on the server."
-                  : "${result.uploaded} reports uploaded and confirmed on the server.",
+              ? "Report uploaded and confirmed on the server."
+              : "${result.uploaded} reports uploaded and confirmed on the server.",
         );
       } else if (result.uploaded > 0) {
         _toast(
@@ -70,11 +72,70 @@ class _PendingReportsBannerState extends ConsumerState<PendingReportsBanner> {
     }
   }
 
+  Future<void> _restore(({String id, int index}) missing) async {
+    setState(() => _busy = true);
+    try {
+      final service = ref.read(offlineServiceProvider);
+      final entry = (await service.getQueuedReports())
+          .where((item) => item.id == missing.id)
+          .firstOrNull;
+      if (entry == null || !mounted) return;
+      final details = entry.data["description"]?.toString().trim();
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(
+            "Restore photo ${missing.index + 1} of ${entry.imagePaths.length}",
+          ),
+          content: Text(
+            [
+              if (details != null && details.isNotEmpty) details,
+              "Choose the original photo for this report. It will resume the same submission.",
+            ].join("\n\n"),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text("Cancel"),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text("Choose photo"),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      final photo = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 75,
+      );
+      if (photo == null || !mounted) return;
+      await service.restorePhoto(missing.id, missing.index, photo.path);
+      if (mounted) await _run(service.syncOfflineReports);
+    } on ApiException catch (error) {
+      if (mounted) _toast(error.message, error: true);
+    } catch (_) {
+      if (mounted) {
+        _toast(
+          "Could not restore that photo. Your report is still saved.",
+          error: true,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _discard() async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(widget.cleanupPhotos ? "Discard failed cleanup submissions?" : "Discard failed reports?"),
+        title: Text(
+          widget.cleanupPhotos
+              ? "Discard failed cleanup submissions?"
+              : "Discard failed reports?",
+        ),
         content: Text(
           widget.cleanupPhotos
               ? "Saved cleanup changes and photos will be removed from this phone. Photos already uploaded stay on the task."
@@ -104,13 +165,27 @@ class _PendingReportsBannerState extends ConsumerState<PendingReportsBanner> {
   Widget build(BuildContext context) {
     final summary =
         ref.watch(queueSummaryProvider).valueOrNull ?? const QueueSummary();
-    if (summary.total == 0) return const SizedBox.shrink();
+    if (summary.total == 0) {
+      if (!summary.needsRecovery) return const SizedBox.shrink();
+      return const Card(
+        child: ListTile(
+          leading: Icon(Icons.info_outline),
+          title: Text("Some saved items need recovery"),
+          subtitle: Text(
+            "They are kept on this device and will not upload automatically. Keep the app data and contact support.",
+          ),
+        ),
+      );
+    }
+    final missing = widget.cleanupPhotos ? null : summary.missingPhoto;
 
     final theme = Theme.of(context);
     final hasFailed = summary.failed > 0;
     final accent = hasFailed ? AppColors.destructive : AppColors.warning;
     final title = widget.cleanupPhotos
-        ? (hasFailed ? "Cleanup sync failed" : "Cleanup changes waiting to sync")
+        ? (hasFailed
+              ? "Cleanup sync failed"
+              : "Cleanup changes waiting to sync")
         : hasFailed
         ? (summary.failed == 1
               ? "1 report couldn't upload"
@@ -118,7 +193,9 @@ class _PendingReportsBannerState extends ConsumerState<PendingReportsBanner> {
         : (summary.pending == 1
               ? "1 report waiting to upload"
               : "${summary.pending} reports waiting to upload");
-    final subtitle = hasFailed
+    final subtitle = missing != null
+        ? "Photo ${missing.index + 1} is missing. Choose the original photo to resume."
+        : hasFailed
         ? (summary.lastError ?? "Retry, or discard it from this phone.")
         : "Saved on this phone. Uploads retry automatically.";
 
@@ -182,6 +259,8 @@ class _PendingReportsBannerState extends ConsumerState<PendingReportsBanner> {
                   OutlinedButton(
                     onPressed: _busy
                         ? null
+                        : missing != null
+                        ? () => _restore(missing)
                         : () => _run(
                             hasFailed
                                 ? ref.read(offlineServiceProvider).retryFailed
@@ -201,7 +280,13 @@ class _PendingReportsBannerState extends ConsumerState<PendingReportsBanner> {
                             height: 14,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : Text(hasFailed ? "Retry" : "Sync now"),
+                        : Text(
+                            missing != null
+                                ? "Restore photo"
+                                : hasFailed
+                                ? "Retry"
+                                : "Sync now",
+                          ),
                   ),
                   if (hasFailed)
                     TextButton(

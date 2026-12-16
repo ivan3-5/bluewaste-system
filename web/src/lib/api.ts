@@ -8,7 +8,7 @@ const api = axios.create({
   headers: { "Content-Type": "application/json" },
 });
 
-interface SessionRequestOptions {
+export interface SessionRequestOptions {
   webSessionId?: string;
   retried?: boolean;
 }

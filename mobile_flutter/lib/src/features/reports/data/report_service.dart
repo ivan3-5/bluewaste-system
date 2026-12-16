@@ -154,81 +154,113 @@ class ReportService {
     required OfflineService offlineService,
     void Function()? onRetrying,
   }) async {
-    final imagePaths = images.map((image) => image.path).toList();
-    // Catch unusable photos before creating a report on the server.
-    final photos = <MultipartFile>[
-      for (final path in imagePaths) await prepareUploadPhoto(path),
-    ];
+    final photos = <MultipartFile>[];
+    final item = await offlineService.stageSubmission(
+      {...data, "clientSubmissionId": const Uuid().v4()},
+      images.map((image) => image.path).toList(),
+      (path) async => photos.add(await prepareUploadPhoto(path)),
+    );
+    return withReportOwner(
+      item.userId!,
+      () => _sendSavedReport(item, photos, offlineService, onRetrying),
+    );
+  }
 
+  Future<({ReportRecord? report, String? photoError})> _sendSavedReport(
+    OfflineReportPayload item,
+    List<MultipartFile> photos,
+    OfflineService offlineService,
+    void Function()? onRetrying,
+  ) async {
     ReportRecord? created;
     var uploaded = 0;
-    // The API binds this key to the signed-in citizen. Persist it across
-    // foreground retries and the handoff to Hive after an ambiguous response.
-    final submission = {...data, "clientSubmissionId": const Uuid().v4()};
-    Stopwatch? retryWindow;
-    var retryCount = 0;
-    while (true) {
-      try {
-        created ??= await createReportFromData(submission);
-
-        // Resume from the first unconfirmed photo, using the same upload ID.
-        while (uploaded < photos.length) {
-          await _postPhoto(
-            created.id,
-            photos[uploaded].clone(),
-            "REPORT",
-            "${reportPhotoUploadId(uploaded)}-0",
-          );
-          uploaded++;
-        }
-        return (report: created, photoError: null);
-      } on ApiException catch (error) {
-        final willRetry = _canRetrySubmission(error);
-        if (willRetry) {
-          if (retryWindow == null) {
-            retryWindow = Stopwatch()..start();
-            onRetrying?.call();
+    var remove = false;
+    try {
+      Stopwatch? retryWindow;
+      var retryCount = 0;
+      while (true) {
+        try {
+          await offlineService.ensureOwner(item.userId);
+          if (created == null) {
+            created = await createReportFromData(item.data);
+            item = item.copyWith(remoteReportId: created.id);
+            await offlineService.checkpoint(item);
           }
 
-          if (created != null && _photoResponseMayBeLost(error)) {
-            final confirmed = await _confirmUploadedPhoto(created.id, uploaded);
-            if (confirmed != null) {
-              created = confirmed;
-              uploaded++;
+          // Resume from the first unconfirmed photo, using the same upload ID.
+          while (uploaded < photos.length) {
+            await offlineService.ensureOwner(item.userId);
+            await _postPhoto(
+              created.id,
+              photos[uploaded].clone(),
+              "REPORT",
+              "${reportPhotoUploadId(uploaded)}-0",
+            );
+            uploaded++;
+            item = item.copyWith(uploadedCount: uploaded);
+            await offlineService.checkpoint(item);
+          }
+          remove = true;
+          return (report: created, photoError: null);
+        } on ApiException catch (error) {
+          final willRetry = _canRetrySubmission(error);
+          if (willRetry) {
+            if (retryWindow == null) {
+              retryWindow = Stopwatch()..start();
+              onRetrying?.call();
+            }
+
+            if (created != null && _photoResponseMayBeLost(error)) {
+              final confirmed = await _confirmUploadedPhoto(
+                created.id,
+                uploaded,
+              );
+              if (confirmed != null) {
+                created = confirmed;
+                uploaded++;
+                item = item.copyWith(uploadedCount: uploaded);
+                await offlineService.checkpoint(item);
+                continue;
+              }
+            }
+
+            final backoff =
+                _retryBackoff[retryCount.clamp(0, _retryBackoff.length - 1)];
+            final backoffDelay = _submissionRetryDelay * backoff;
+            final retryAfter = error.retryAfter ?? Duration.zero;
+            final delay = retryAfter > backoffDelay ? retryAfter : backoffDelay;
+            final remaining = _submissionRetryWindow - retryWindow.elapsed;
+            if (remaining > Duration.zero) {
+              await Future<void>.delayed(delay < remaining ? delay : remaining);
+            }
+            // The window governs starting retries. An in-flight request
+            // keeps its own timeout and may finish after the window ends.
+            if (delay < remaining &&
+                retryWindow.elapsed < _submissionRetryWindow) {
+              retryCount++;
               continue;
             }
           }
 
-          final backoff =
-              _retryBackoff[retryCount.clamp(0, _retryBackoff.length - 1)];
-          final backoffDelay = _submissionRetryDelay * backoff;
-          final retryAfter = error.retryAfter ?? Duration.zero;
-          final delay = retryAfter > backoffDelay ? retryAfter : backoffDelay;
-          final remaining = _submissionRetryWindow - retryWindow.elapsed;
-          if (remaining > Duration.zero) {
-            await Future<void>.delayed(delay < remaining ? delay : remaining);
+          // Only discard a staged create after a definitive server rejection.
+          final paused = error.statusCode == 401 || error.statusCode == null;
+          if (created == null && !willRetry && !paused) {
+            // A definitive rejection leaves the editable form on screen.
+            remove = true;
+            rethrow;
           }
-          // The window governs starting retries. An in-flight request
-          // keeps its own timeout and may finish after the window ends.
-          if (delay < remaining &&
-              retryWindow.elapsed < _submissionRetryWindow) {
-            retryCount++;
-            continue;
-          }
+          item = item.copyWith(
+            failed: !willRetry && !paused,
+            lastError: error.message,
+          );
+          return (
+            report: null,
+            photoError: willRetry || paused ? null : error.message,
+          );
         }
-
-        if (created == null && !willRetry) rethrow;
-        await offlineService.queueReport(
-          data: submission,
-          imagePaths: imagePaths,
-          remoteReportId: created?.id,
-          uploadedCount: uploaded,
-          useReportPhotoUploadIds: true,
-          failed: !willRetry,
-          lastError: error.message,
-        );
-        return (report: null, photoError: willRetry ? null : error.message);
       }
+    } finally {
+      await offlineService.finishSubmission(item, remove: remove);
     }
   }
 
@@ -300,8 +332,10 @@ class ReportService {
     try {
       final response = await _dio.post<Map<String, dynamic>>(
         "/reports",
+        options: reportWriteOptions(),
         data: {
-          if (clientSubmissionId != null) "clientSubmissionId": clientSubmissionId,
+          if (clientSubmissionId != null)
+            "clientSubmissionId": clientSubmissionId,
           "title": title,
           "description": description,
           "category": category,
@@ -369,7 +403,9 @@ class ReportService {
         "/reports/$reportId/images",
         data: formData,
         // Allow the deployed upload function's 60-second processing budget.
-        options: Options(receiveTimeout: const Duration(seconds: 65)),
+        options: reportWriteOptions(
+          receiveTimeout: const Duration(seconds: 65),
+        ),
       );
     } on DioException catch (error) {
       throw ApiException.fromDioError(error);
@@ -590,6 +626,7 @@ class ReportService {
     try {
       final response = await _dio.put<Map<String, dynamic>>(
         "/reports/$reportId/status",
+        options: reportWriteOptions(),
         data: {"status": status, "notes": notes},
       );
 

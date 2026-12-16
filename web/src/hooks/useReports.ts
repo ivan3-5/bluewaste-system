@@ -1,5 +1,7 @@
+import type { AxiosRequestConfig } from "axios";
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
-import api from "@/lib/api";
+import api, { getCurrentWebSession, type SessionRequestOptions } from "@/lib/api";
+import { beginSubmission, finishSubmission, photoUploadId, type ReportSubmission } from "@/lib/report-submission";
 import { MAX_REPORT_PHOTOS } from "@/lib/report-photos";
 import {
   Report,
@@ -107,11 +109,17 @@ export function useHeatmapData() {
   });
 }
 
+function reportRequest(webSessionId: string, timeout: number): AxiosRequestConfig & SessionRequestOptions {
+  return { webSessionId, timeout };
+}
+
 export function useCreateReport() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (reportData: {
+    mutationFn: async ({ ownerId, photos, ...reportData }: {
+      ownerId: string;
+      photos: File[];
       title: string;
       description: string;
       // backend expects "with_waste" | "no_waste" for category
@@ -134,8 +142,13 @@ export function useCreateReport() {
       aiProcessingMs?: number | null;
       aiGeminiMs?: number | null;
     }) => {
-      const { data } = await api.post("/reports", reportData);
-      return data;
+      const session = getCurrentWebSession();
+      if (!session || session.user.id !== ownerId) throw new Error("Please sign in again.");
+      const submission = await beginSubmission(ownerId, reportData, photos);
+      const { data } = await api.post<Report>("/reports", {
+        ...reportData, clientSubmissionId: submission.id,
+      }, reportRequest(session.sessionId, 60000));
+      return { id: data.id, submission: { ...submission, ownerId } };
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["reports"] });
@@ -211,18 +224,26 @@ export function useUploadReportImages() {
       reportId,
       files,
       type,
+      submission,
+      startIndex,
       onUploaded,
     }: {
       reportId: string;
       files: File[];
-      type: "REPORT" | "CLEANUP";
       onUploaded?: (file: File) => void;
-    }) => {
+    } & (
+      | { type: "REPORT"; submission: ReportSubmission & { ownerId: string }; startIndex: number }
+      | { type: "CLEANUP"; submission?: never; startIndex?: never }
+    )) => {
       if (files.length > MAX_REPORT_PHOTOS) {
         throw new Error(`You can attach up to ${MAX_REPORT_PHOTOS} photos.`);
       }
       // Separate requests keep the payload small and save the primary photo first.
-      for (const file of files) {
+      const session = getCurrentWebSession();
+      if (!session || (submission && session.user.id !== submission.ownerId)) {
+        throw new Error("Please sign in with the original account.");
+      }
+      for (const [index, file] of files.entries()) {
         const formData = new FormData();
         formData.append("images", file);
         formData.append("type", type);
@@ -230,10 +251,15 @@ export function useUploadReportImages() {
           const uploadId = cleanupUploadIds.get(file) ?? crypto.randomUUID();
           cleanupUploadIds.set(file, uploadId);
           formData.append("clientUploadId", uploadId);
+        } else {
+          formData.append("clientUploadId", photoUploadId(submission, startIndex + index));
         }
         const { data } = await api.post<ReportImage[]>(
           `/reports/${reportId}/images`, formData,
-          { headers: { "Content-Type": "multipart/form-data" } },
+          {
+            ...reportRequest(session.sessionId, 65000),
+            headers: { "Content-Type": "multipart/form-data" },
+          },
         );
         queryClient.setQueryData<Report>(["report", reportId], (report) => {
           if (!report) return report;
@@ -243,6 +269,7 @@ export function useUploadReportImages() {
         });
         onUploaded?.(file);
       }
+      if (submission) finishSubmission(submission);
     },
     onSettled: (_data, _error, { reportId, type }) => {
       void queryClient.invalidateQueries({ queryKey: ["report", reportId] });
