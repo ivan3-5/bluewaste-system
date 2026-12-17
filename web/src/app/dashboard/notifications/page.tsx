@@ -1,4 +1,5 @@
 "use client";
+import { NotificationLoadError } from "@/components/NotificationLoadError";
 
 import { useState, useMemo } from "react";
 import {
@@ -124,7 +125,7 @@ export default function NotificationsPage() {
   const [readFilter, setReadFilter] = useState<"ALL" | "UNREAD" | "READ">("ALL");
   const [searchQuery, setSearchQuery] = useState("");
 
-  const { data, isLoading } = useNotifications(page, pageSize);
+  const { data, isLoading, isError, isFetching, refetch } = useNotifications(page, pageSize);
   const setReadStatus = useSetNotificationReadStatus();
 
   const notifications = useMemo(() => data?.data || [], [data?.data]);
@@ -194,8 +195,14 @@ export default function NotificationsPage() {
     return <DashboardNotificationsSkeleton />;
   }
 
+  const warning = isError && (
+    <NotificationLoadError cached={!!data} refreshing={isFetching} retry={() => void refetch()} />
+  );
+  if (isError && !data) return warning;
+
   return (
     <div className="space-y-7 pb-12 max-w-[1600px] mx-auto animate-in fade-in duration-300">
+      {warning}
       {/* ── Executive Metric KPI Cards ───────────────────────────────────── */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Card 1: Total Alerts */}

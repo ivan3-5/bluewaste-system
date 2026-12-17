@@ -1,7 +1,7 @@
 import express, { Request, Response, NextFunction } from "express";
 import cors from "cors";
 import helmet from "helmet";
-import pinoHttp from "pino-http";
+import { requestMonitor } from "./middleware/requestMonitor";
 import compression from "compression";
 import cookieParser from "cookie-parser";
 
@@ -77,6 +77,9 @@ const corsOptions: cors.CorsOptions = {
 // Ensure correct client IP detection behind reverse proxies/load balancers.
 app.set("trust proxy", process.env.VERCEL ? 1 : false);
 
+// Include parser and rate-limit failures in request monitoring.
+app.use(requestMonitor(logger));
+
 // Security middleware
 app.use(helmet());
 app.use(cors(corsOptions));
@@ -87,16 +90,6 @@ app.use(generalLimiter);
 app.use(express.json({ limit: "256kb" }));
 app.use(express.urlencoded({ extended: false, limit: "64kb", parameterLimit: 64 }));
 app.use(cookieParser());
-
-// Logging
-app.use(pinoHttp({
-  logger,
-  wrapSerializers: false,
-  serializers: {
-    req: (req: Request) => ({ method: req.method, path: req.path }),
-    res: (res: Response) => ({ statusCode: res.statusCode }),
-  },
-}));
 
 app.use((req, res, next) => {
   if (req.headers.authorization || req.headers.cookie) res.set("Cache-Control", "private, no-store");

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useMemo } from "react";
+import { NotificationLoadError } from "./NotificationLoadError";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -79,7 +80,7 @@ export function NotificationBell({ href, className }: NotificationBellProps = {}
   const { user } = useAuth();
 
   const { data: unreadData } = useUnreadCount();
-  const { data: notificationsData, isLoading } = useNotifications(1, 10);
+  const { data: notificationsData, isLoading, isError, isFetching, refetch } = useNotifications(1, 10, open);
   const setReadStatus = useSetNotificationReadStatus();
   const markAllAsRead = useMarkAllAsRead();
 
@@ -173,7 +174,8 @@ export function NotificationBell({ href, className }: NotificationBellProps = {}
 
         {/* Notifications Scrollable List */}
         <div className="max-h-[300px] overflow-y-auto divide-y divide-gray-100 dark:divide-slate-800/70">
-          {isLoading && notifications.length === 0 ? (
+          {isError && <NotificationLoadError cached={!!notificationsData} refreshing={isFetching} retry={() => void refetch()} />}
+          {isError && !notifications.length ? null : isLoading && notifications.length === 0 ? (
             <div className="p-3 space-y-2.5">
               {[1, 2, 3].map((i) => (
                 <div key={i} className="flex gap-2.5 animate-pulse">

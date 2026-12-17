@@ -180,8 +180,22 @@ class _PendingReportsBannerState extends ConsumerState<PendingReportsBanner> {
 
   @override
   Widget build(BuildContext context) {
-    final summary =
-        ref.watch(queueSummaryProvider).valueOrNull ?? const QueueSummary();
+    final state = ref.watch(queueSummaryProvider);
+    if (state.hasError) {
+      return Card(
+        child: ListTile(
+          title: const Text("Couldn't check saved uploads"),
+          subtitle: const Text(
+            "Keep the app installed and its data intact. Check again before resubmitting.",
+          ),
+          trailing: TextButton(
+            onPressed: () => ref.invalidate(queueSummaryProvider),
+            child: const Text("Try again"),
+          ),
+        ),
+      );
+    }
+    final summary = state.valueOrNull ?? const QueueSummary();
     if (summary.total == 0) {
       if (!summary.needsRecovery) return const SizedBox.shrink();
       return const Card(
@@ -266,6 +280,10 @@ class _PendingReportsBannerState extends ConsumerState<PendingReportsBanner> {
                         color: AppColors.mutedForeground,
                       ),
                     ),
+                    if (summary.needsRecovery)
+                      const Text(
+                        "Other saved items need recovery. Keep the app data and contact support.",
+                      ),
                   ],
                 ),
               ),

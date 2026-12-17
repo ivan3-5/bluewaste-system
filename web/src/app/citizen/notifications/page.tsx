@@ -1,4 +1,5 @@
 "use client";
+import { NotificationLoadError } from "@/components/NotificationLoadError";
 
 import { useState } from "react";
 import Link from "next/link";
@@ -26,7 +27,7 @@ const typeIcons: Record<string, string> = {
 export default function CitizenNotificationsPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  const { data, isLoading } = useNotifications(page, pageSize);
+  const { data, isLoading, isError, isFetching, refetch } = useNotifications(page, pageSize);
   const setReadStatus = useSetNotificationReadStatus();
   const markAllAsRead = useMarkAllAsRead();
 
@@ -43,8 +44,14 @@ export default function CitizenNotificationsPage() {
     );
   }
 
+  const warning = isError && (
+    <NotificationLoadError cached={!!data} refreshing={isFetching} retry={() => void refetch()} />
+  );
+  if (isError && !data) return warning;
+
   return (
     <div className="space-y-6">
+      {warning}
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-semibold text-gray-900">

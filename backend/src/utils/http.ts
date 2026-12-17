@@ -107,6 +107,6 @@ export function handleControllerError(
     return sendError(res, 400, message, "VALIDATION_ERROR");
   }
 
-  logger.error({ err: error, code: defaultCode }, defaultMessage);
+  logger.error({ requestId: res.getHeader("X-Request-ID"), code: defaultCode }, defaultMessage);
   return sendError(res, 500, defaultMessage, defaultCode);
 }

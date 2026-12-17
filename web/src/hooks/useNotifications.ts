@@ -1,12 +1,14 @@
-import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
 import { useAuth } from "@/providers/AuthProvider";
 import { useLiveNotifications } from "@/contexts/LiveNotificationContext";
 import { PaginatedResponse, Notification } from "@/types";
 
-export function useNotifications(page: number = 1, limit: number = 10) {
+export function useNotifications(page = 1, limit = 10, active = true) {
+  const { user } = useAuth();
   return useQuery<PaginatedResponse<Notification>>({
-    queryKey: ["notifications", page, limit],
+    queryKey: ["notifications", user?.id, page, limit],
+    enabled: active && Boolean(user),
     queryFn: async ({ signal }) => {
       const { data } = await api.get(
         `/notifications?page=${page}&limit=${limit}`,
@@ -17,14 +19,14 @@ export function useNotifications(page: number = 1, limit: number = 10) {
     refetchInterval: 20000, // Poll every 20s while active tab
     refetchIntervalInBackground: false, // Suspend polling when tab is inactive
     staleTime: 10000,
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, query) => query?.queryKey[1] === user?.id ? previous : undefined,
   });
 }
 
 export function useUnreadCount() {
   const { user } = useAuth();
   return useQuery<{ count: number }>({
-    queryKey: ["notifications", "unread-count"],
+    queryKey: ["notifications", user?.id, "unread-count"],
     enabled: Boolean(user),
     queryFn: async ({ signal }) => {
       const { data } = await api.get("/notifications/unread-count", { signal });
@@ -61,11 +63,21 @@ export function useSetNotificationReadStatus() {
 
 export function useMarkAllAsRead() {
   const queryClient = useQueryClient();
+  const { pushToast } = useLiveNotifications();
 
   return useMutation({
     mutationFn: async () => {
       await api.put("/notifications/read-all");
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["notifications"] }),
+    onError: () => pushToast({
+      id: "notification-read-all-error",
+      title: "Notification update failed",
+      message: "Couldn't mark all notifications as read. Please try again.",
+      type: "SYSTEM",
+      variant: "error",
+      isRead: true,
+      createdAt: new Date().toISOString(),
+    }),
   });
 }

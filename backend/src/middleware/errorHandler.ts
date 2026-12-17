@@ -10,6 +10,7 @@ export const errorHandler = (
   res: Response,
   next: NextFunction,
 ) => {
+  if (res.headersSent) return next(err);
   const type = (err as Error & { type?: string }).type;
   if (type === "entity.parse.failed") return sendError(res, 400, "Invalid JSON body.");
   if (type === "entity.too.large") return sendError(res, 413, "Request body is too large.");
@@ -55,6 +56,6 @@ export const errorHandler = (
     );
   }
 
-  logger.error({ name: err.name }, "Unhandled request error");
+  logger.error({ requestId: req.id }, "Unhandled request error");
   return sendError(res, 500, "Internal server error.", "INTERNAL_ERROR");
 };

@@ -87,7 +87,6 @@ describe("Notification delivery API", () => {
     prismaMock.notification.findMany.mockResolvedValue([
       { id: "notification-1", userId: citizenId, isRead: false },
     ] as never);
-    prismaMock.notification.count.mockResolvedValue(1);
 
     const response = await request(app)
       .get("/api/v1/notifications?page=1&limit=10")
@@ -98,9 +97,23 @@ describe("Notification delivery API", () => {
     expect(prismaMock.notification.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { userId: citizenId } }),
     );
-    expect(prismaMock.notification.count).toHaveBeenCalledWith({
-      where: { userId: citizenId },
-    });
+    expect(response.body.pagination.total).toBe(1);
+    expect(prismaMock.notification.count).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [1, 0, 0, false],
+    [1, 2, 3, true],
+    [2, 1, 3, false],
+    [9, 0, 3, true],
+  ] as const)("paginates page %i with %i rows", async (page, rows, total, countNeeded) => {
+    prismaMock.notification.findMany.mockResolvedValue(Array(rows).fill({ userId: citizenId }));
+    prismaMock.notification.count.mockResolvedValue(total);
+    const response = await request(app).get(`/api/v1/notifications?page=${page}&limit=2`)
+      .set("Authorization", makeToken(citizenId)).expect(200);
+    expect(response.body.pagination).toEqual({ page, limit: 2, total, totalPages: Math.ceil(total / 2) });
+    expect(prismaMock.notification.count).toHaveBeenCalledTimes(countNeeded ? 1 : 0);
+    if (countNeeded) expect(prismaMock.notification.count).toHaveBeenCalledWith({ where: { userId: citizenId } });
   });
 
   it("scopes mark-as-read and mark-all operations to the authenticated recipient", async () => {

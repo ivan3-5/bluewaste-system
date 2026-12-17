@@ -1210,6 +1210,42 @@ void main() {
   );
 
   test(
+    "429 protects the owner's other queued reports across a restart",
+    () async {
+      var clock = DateTime.utc(2026, 12, 17);
+      final session = _SwitchingSession();
+      final sync = OfflineService(reports, session, now: () => clock);
+      addTearDown(sync.dispose);
+      for (final title in ["A", "B"]) {
+        await sync.queueReport(data: {...submissionData, "title": title}, imagePaths: []);
+      }
+      reports.onCreate = () async => throw ApiException(
+        "Slow down",
+        statusCode: 429,
+        retryAfter: const Duration(seconds: 120),
+      );
+      expect((await sync.syncOfflineReports()).remaining, 2);
+      final box = await Hive.openBox<String>(OfflineService.boxName);
+      final saved = box.toMap();
+      await Hive.close();
+      reports.onCreate = null;
+      final restarted = OfflineService(reports, session, now: () => clock);
+      addTearDown(restarted.dispose);
+      clock = clock.add(const Duration(seconds: 119));
+      expect((await restarted.syncOfflineReports()).remaining, 2);
+      expect(reports.creates, 1);
+      expect((await Hive.openBox<String>(OfflineService.boxName)).toMap(), saved);
+      session.owner = "other";
+      await restarted.queueReport(data: submissionData, imagePaths: []);
+      expect((await restarted.syncOfflineReports()).uploaded, 1);
+      session.owner = "owner";
+      clock = clock.add(const Duration(seconds: 1));
+      expect((await restarted.syncOfflineReports()).uploaded, 2);
+      expect(reports.creates, 4);
+    },
+  );
+
+  test(
     "long server outages back off and still recover automatically",
     () async {
       var clock = DateTime.utc(2026, 12, 16);

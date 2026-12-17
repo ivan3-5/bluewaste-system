@@ -288,6 +288,7 @@ class ReportService {
             failed: !willRetry && !paused,
             lastError: error.message,
             retryAt: offlineService.retryDeadline(error, 1),
+            rateLimited: error.statusCode == 429,
           );
           return (
             report: null,

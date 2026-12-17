@@ -6,7 +6,9 @@ const { chromium } = require("playwright-core");
 
 exports.open = async function open(app, server, password) {
   const review = process.env.PHASE6D_REVIEW === "1";
-  const dir = path.resolve(__dirname, review ? "../../out/phase6d/source/web" : "../../out/phase6b/source/web");
+  const phase7 = process.env.PHASE7_QA === "1";
+  const stage = phase7 ? "phase7" : review ? "phase6d" : "phase6b";
+  const dir = path.resolve(__dirname, "../../out", stage, "source/web");
   assert.ok(fs.existsSync(path.join(dir, ".next/BUILD_ID")), "Build the isolated web copy first");
   assert.ok(!fs.readdirSync(dir).some(name => /^\.env($|\.)/.test(name)));
   const { address, port } = server.address();
@@ -41,6 +43,35 @@ exports.open = async function open(app, server, password) {
     await page.locator("#password").fill(password);
     await button("Sign In").click();
     await page.waitForURL(origin + "/dashboard");
+    if (phase7) {
+      const bell = page.getByRole("button", { name: /^Notifications(,|$)/ }).first();
+      let reads = 0;
+      let offline = true;
+      const inbox = /^\/api\/(?:v1\/)?notifications\/?$/;
+      const intercept = async route => {
+        reads++;
+        if (offline) return route.abort("failed");
+        return route.continue();
+      };
+      const matches = url => url.origin === origin && inbox.test(url.pathname);
+      await page.route(matches, intercept);
+      await Promise.all([
+        page.waitForResponse(response => response.url().includes("/notifications/unread-count")),
+        page.reload(),
+      ]);
+      await bell.waitFor();
+      assert.equal(reads, 0, "Closed notification bell fetched the inbox");
+      await bell.click();
+      await page.getByText("Couldn't load notifications.", { exact: true }).waitFor();
+      assert.ok(reads > 0);
+      assert.equal(await page.getByText("No notifications yet").count(), 0);
+      offline = false;
+      await button("Try again").click();
+      await page.getByText("No notifications yet", { exact: true }).waitFor();
+      await page.keyboard.press("Escape");
+      await page.unroute(matches, intercept);
+      console.log("PASS Chrome closed bell skips inbox reads and a failed load recovers on retry");
+    }
     await Promise.all([
       page.waitForRequest(req => req.url().startsWith(origin + "/api/notifications/sync?since=")),
       page.goto(origin + "/dashboard/notifications"),

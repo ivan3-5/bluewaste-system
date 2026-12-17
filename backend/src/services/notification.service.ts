@@ -122,18 +122,21 @@ export class NotificationService {
       limit: filters.limit,
     });
 
-    const [notifications, total] = await Promise.all([
-      prisma.notification.findMany({
-        where: { userId },
-        include: notificationReport,
-        omit: notificationOmit,
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        skip: (pagination.page - 1) * pagination.limit,
-        take: pagination.limit,
-      }),
-      prisma.notification.count({ where: { userId } }),
-    ]);
-
+    const skip = (pagination.page - 1) * pagination.limit;
+    const where = { userId };
+    const notifications = await prisma.notification.findMany({
+      where,
+      include: notificationReport,
+      omit: notificationOmit,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      skip,
+      take: pagination.limit,
+    });
+    // A short last page already gives the exact total. An empty page past
+    // the first could be arbitrarily far beyond the end of the inbox.
+    const lastPage = notifications.length < pagination.limit &&
+      (skip === 0 || notifications.length > 0);
+    const total = lastPage ? skip + notifications.length : await prisma.notification.count({ where });
     return buildPaginatedResponse(notifications, total, pagination);
   }
 

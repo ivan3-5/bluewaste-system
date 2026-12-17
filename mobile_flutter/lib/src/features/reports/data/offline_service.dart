@@ -31,6 +31,7 @@ class OfflineReportPayload {
     this.uploadedCount = 0,
     this.attempts = 0,
     this.retryAt,
+    this.rateLimited = false,
     this.maybeCreated = false,
     this.useReportPhotoUploadIds = false,
     this.failed = false,
@@ -55,6 +56,8 @@ class OfflineReportPayload {
   /// Failed attempts that were not plain connectivity problems.
   final int attempts;
   final DateTime? retryAt;
+  // A 429 pauses this owner's entire sync queue, unlike a per-item 5xx.
+  final bool rateLimited;
 
   /// A create request was sent but its response never arrived, so the report
   /// may already exist on the server.
@@ -78,6 +81,7 @@ class OfflineReportPayload {
     int? uploadedCount,
     int? attempts,
     DateTime? retryAt,
+    bool? rateLimited,
     bool? maybeCreated,
     bool? failed,
     String? lastError,
@@ -93,6 +97,7 @@ class OfflineReportPayload {
       uploadedCount: uploadedCount ?? this.uploadedCount,
       attempts: attempts ?? this.attempts,
       retryAt: retryAt ?? (clearError ? null : this.retryAt),
+      rateLimited: rateLimited ?? (!clearError && this.rateLimited),
       maybeCreated: maybeCreated ?? this.maybeCreated,
       useReportPhotoUploadIds: useReportPhotoUploadIds,
       failed: failed ?? this.failed,
@@ -111,6 +116,7 @@ class OfflineReportPayload {
     "uploadedCount": uploadedCount,
     "attempts": attempts,
     if (retryAt != null) "retryAt": retryAt!.toUtc().toIso8601String(),
+    if (rateLimited) "rateLimited": true,
     "maybeCreated": maybeCreated,
     "useReportPhotoUploadIds": useReportPhotoUploadIds,
     "failed": failed,
@@ -132,6 +138,7 @@ class OfflineReportPayload {
       remoteReportId: json["remoteReportId"] as String?,
       uploadedCount: json["uploadedCount"] as int? ?? 0,
       attempts: json["attempts"] as int? ?? 0,
+      rateLimited: json["rateLimited"] == true,
       retryAt: json["retryAt"] == null
           ? null
           : DateTime.parse(json["retryAt"] as String),
@@ -764,6 +771,20 @@ class OfflineService {
       (entry) => !entry.isCleanupDraft,
     );
     if (_disposed || queuedReports.isEmpty) return const SyncResult();
+    // A reconnect or a second sync pass must not bypass Retry-After by
+    // sending the next report. Inventory is scoped to the signed-in owner.
+    final now = _now();
+    if (queuedReports.any((entry) =>
+        entry.userId == owner &&
+        entry.rateLimited &&
+        entry.retryAt?.isAfter(now) == true)) {
+      final failed = queuedReports.where((entry) => entry.failed).length;
+      return SyncResult(
+        remaining: queuedReports.length - failed,
+        failed: failed,
+        lastError: "Uploads are paused briefly by the server.",
+      );
+    }
     final token = await _storage.readToken();
     if (token == null || token.isEmpty) {
       return const SyncResult(lastError: "Sign in to upload saved reports.");
@@ -906,6 +927,7 @@ class OfflineService {
               attempts: attempts,
               failed: giveUp,
               retryAt: retryDeadline(e, attempts),
+              rateLimited: throttled,
               lastError: e.message,
               // Unknown whether the create call reached the server.
               maybeCreated: current.remoteReportId == null
@@ -916,14 +938,14 @@ class OfflineService {
           // Offline again or signed out: the rest would fail the same way.
           if (offline || throttled) break;
         } catch (e) {
-          debugPrint("[OfflineService] Failed to sync ${current.id}: $e");
-          lastError = e.toString();
+          debugPrint("[OfflineService] Sync failed (${e.runtimeType})");
+          lastError = "Could not sync this upload. Keep the app data and retry.";
           final attempts = current.attempts + 1;
           await _save(
             current.copyWith(
               attempts: attempts,
               failed: attempts >= _maxAttempts,
-              lastError: e.toString(),
+              lastError: lastError,
             ),
           );
         }
