@@ -10,20 +10,22 @@ import {
 // SSE Client Registry
 // Tracks open Server-Sent Event connections per user.
 // ---------------------------------------------------------------------------
-const sseClients = new Map<string, Set<Response>>();
+type StreamClient = { res: Response; refresh: () => void };
+const sseClients = new Map<string, Set<StreamClient>>();
 const notificationReport = {
   report: { select: { id: true, title: true, status: true, isSpam: true } },
 } as const;
 const notificationOmit = { createdRevision: true } as const;
 const syncBatchSize = 100;
 
-function writeSSE(userId: string, data: string) {
+function notifyStreams(userId: string, event: "created" | "read-status") {
   const connections = sseClients.get(userId);
   if (!connections) return;
 
-  for (const res of connections) {
+  for (const { res, refresh } of connections) {
     try {
-      res.write(data);
+      if (event === "created") refresh();
+      else res.write(": notifications-changed\n\n");
     } catch {
       // Connection was closed; cleanup handled by the "close" listener
     }
@@ -33,16 +35,17 @@ function writeSSE(userId: string, data: string) {
 /**
  * Register an SSE response for a user and return a cleanup function.
  */
-export function registerSSEClient(userId: string, res: Response): () => void {
+export function registerSSEClient(userId: string, res: Response, refresh: () => void): () => void {
   if (!sseClients.has(userId)) {
     sseClients.set(userId, new Set());
   }
-  sseClients.get(userId)!.add(res);
+  const client = { res, refresh };
+  sseClients.get(userId)!.add(client);
 
   return () => {
     const set = sseClients.get(userId);
     if (set) {
-      set.delete(res);
+      set.delete(client);
       if (set.size === 0) sseClients.delete(userId);
     }
   };
@@ -83,17 +86,6 @@ export class NotificationService {
     };
   }
 
-  static async getNotificationsSince(userId: string, since: Date) {
-    const data = await prisma.notification.findMany({
-      where: { userId, createdAt: { gte: since } },
-      include: notificationReport,
-      omit: notificationOmit,
-      orderBy: { createdAt: "asc" },
-      take: 100,
-    });
-    return { data };
-  }
-
   static createEntry(
     data: NotificationInput,
     db: Pick<Prisma.TransactionClient, "notification"> = prisma,
@@ -112,7 +104,7 @@ export class NotificationService {
   }
 
   static publish(notification: { userId: string }) {
-    writeSSE(notification.userId, `data: ${JSON.stringify(notification)}\n\n`);
+    notifyStreams(notification.userId, "created");
   }
 
   static async create(data: NotificationInput) {
@@ -151,7 +143,7 @@ export class NotificationService {
       data: { isRead },
     });
     // Older clients already ignore SSE comments.
-    if (result.count > 0) writeSSE(userId, ": notifications-changed\n\n");
+    if (result.count > 0) notifyStreams(userId, "read-status");
     return result;
   }
 
@@ -160,7 +152,7 @@ export class NotificationService {
       where: { userId, isRead: false },
       data: { isRead: true },
     });
-    if (result.count > 0) writeSSE(userId, ": notifications-changed\n\n");
+    if (result.count > 0) notifyStreams(userId, "read-status");
     return result;
   }
 

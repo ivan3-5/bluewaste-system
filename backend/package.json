@@ -15,6 +15,7 @@
     "generate": "prisma generate",
     "test": "vitest run",
     "test:postgres": "node -r ts-node/register/transpile-only tests/phase2-postgres.cjs",
+    "test:workflow": "node -r ts-node/register/transpile-only tests/phase6a-postgres.cjs",
     "test:watch": "vitest"
   },
   "dependencies": {

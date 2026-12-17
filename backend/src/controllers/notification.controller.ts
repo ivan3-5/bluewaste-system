@@ -54,7 +54,10 @@ export class NotificationController {
 
   static async markAsRead(req: AuthRequest, res: Response) {
     try {
-      await NotificationService.setReadStatus(req.params.id, req.user!.id, true);
+      const result = await NotificationService.setReadStatus(req.params.id, req.user!.id, true);
+      if (result.count === 0) {
+        return sendError(res, 404, "Notification not found", "NOTIFICATION_NOT_FOUND");
+      }
       res.json({ message: "Notification marked as read" });
     } catch (error) {
       handleControllerError(res, error, "Failed to mark notification as read", "NOTIFICATION_READ_FAILED");
@@ -103,10 +106,17 @@ export class NotificationController {
    *
    * A comment (:keepalive) is sent every 30 seconds to prevent proxy timeouts.
    */
-  static stream(req: AuthRequest, res: Response) {
+  static async stream(req: AuthRequest, res: Response) {
     const userId = req.user!.id;
-    const connectedAt = new Date();
-    const deliveredIds = new Set<string>();
+    let cursor: bigint;
+    try {
+      const baseline = await NotificationService.getChanges(userId);
+      cursor = BigInt(baseline?.revision ?? "0");
+    } catch (error) {
+      if (res.destroyed) return;
+      return handleControllerError(res, error, "Failed to start notification stream", "NOTIFICATION_STREAM_FAILED");
+    }
+    if (res.destroyed || res.writableEnded) return;
 
     // Set SSE headers
     res.setHeader("Content-Type", "text/event-stream");
@@ -114,9 +124,6 @@ export class NotificationController {
     res.setHeader("Connection", "keep-alive");
     res.setHeader("X-Accel-Buffering", "no"); // Disable Nginx buffering
     res.flushHeaders();
-
-    // Register this connection in the SSE registry
-    const cleanup = registerSSEClient(userId, res);
 
     // Send an initial "connected" event so the client knows the stream is live
     res.write(`event: connected\ndata: ${JSON.stringify({ userId })}\n\n`);
@@ -130,29 +137,27 @@ export class NotificationController {
       }
     }, 30_000);
 
-    // SSE connections may be handled by a different process or serverless
-    // instance than the one creating a notification. Check persisted records
-    // while connected so delivery does not depend on the in-memory registry.
+    // Local publishes wake the same reader as cross-instance polling. Only
+    // this reader sends data frames, advancing through persisted revisions.
     let checking = false;
-    const notificationPoll = setInterval(async () => {
-      if (checking || res.writableEnded || res.destroyed) return;
+    const refresh = async () => {
+      if (checking || res.writableEnded || res.destroyed || res.writableNeedDrain) return;
       checking = true;
       try {
-        const { data } = await NotificationService.getNotificationsSince(
-          userId,
-          connectedAt,
-        );
-        for (const notification of data) {
-          if (deliveredIds.has(notification.id)) continue;
-          deliveredIds.add(notification.id);
+        const changes = await NotificationService.getChanges(userId, cursor);
+        if (!changes || res.destroyed || res.writableEnded) return;
+        for (const notification of changes.created) {
           res.write(`data: ${JSON.stringify(notification)}\n\n`);
         }
+        cursor = BigInt(changes.revision);
       } catch {
         // The stream remains open; the next interval retries the database read.
       } finally {
         checking = false;
       }
-    }, 2_000);
+    };
+    const cleanup = registerSSEClient(userId, res, refresh);
+    const notificationPoll = setInterval(refresh, 2_000);
 
     // Cleanup on client disconnect
     res.on("close", () => {

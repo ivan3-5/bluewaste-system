@@ -42,7 +42,7 @@ beforeEach(() => {
 });
 
 describe("Notification delivery API", () => {
-  it("persists a targeted notification and pushes it to that recipient's stream", async () => {
+  it("wakes the recipient's revision reader without pushing a second copy", async () => {
     const notification = {
       id: "notification-live-1",
       userId: citizenId,
@@ -56,7 +56,8 @@ describe("Notification delivery API", () => {
     };
     prismaMock.notification.create.mockResolvedValue(notification as never);
     const response = { write: vi.fn() } as unknown as Response;
-    const disconnect = registerSSEClient(citizenId, response);
+    const refresh = vi.fn();
+    const disconnect = registerSSEClient(citizenId, response, refresh);
 
     try {
       await expect(NotificationService.create({
@@ -75,9 +76,8 @@ describe("Notification delivery API", () => {
           }),
         }),
       );
-      expect(response.write).toHaveBeenCalledWith(
-        `data: ${JSON.stringify(notification)}\n\n`,
-      );
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(response.write).not.toHaveBeenCalled();
     } finally {
       disconnect();
     }
@@ -129,8 +129,8 @@ describe("Notification delivery API", () => {
     prismaMock.notification.updateMany.mockResolvedValue({ count: 1 });
     const recipientStream = { write: vi.fn() } as unknown as Response;
     const otherStream = { write: vi.fn() } as unknown as Response;
-    const disconnectRecipient = registerSSEClient(citizenId, recipientStream);
-    const disconnectOther = registerSSEClient("other-user", otherStream);
+    const disconnectRecipient = registerSSEClient(citizenId, recipientStream, vi.fn());
+    const disconnectOther = registerSSEClient("other-user", otherStream, vi.fn());
 
     try {
       await request(app)
@@ -150,13 +150,14 @@ describe("Notification delivery API", () => {
     }
   });
 
-  it("rejects unauthenticated unread changes and hides notifications owned by others", async () => {
-    await request(app).put("/api/v1/notifications/notification-1/unread").expect(401);
+  it.each(["read", "unread"])("rejects unauthenticated and unowned %s changes", async (action) => {
+    const path = "/api/v1/notifications/notification-1/" + action;
+    await request(app).put(path).expect(401);
     expect(prismaMock.notification.updateMany).not.toHaveBeenCalled();
 
     prismaMock.notification.updateMany.mockResolvedValue({ count: 0 });
     const response = await request(app)
-      .put("/api/v1/notifications/notification-1/unread")
+      .put(path)
       .set("Authorization", makeToken(citizenId))
       .expect(404);
 
