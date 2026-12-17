@@ -5,6 +5,8 @@ const { once } = require("node:events");
 const { spawn } = require("node:child_process");
 const { setTimeout: delay } = require("node:timers/promises");
 const path = require("node:path");
+const { mkdtemp, rm } = require("node:fs/promises");
+const { tmpdir } = require("node:os");
 const bcrypt = require("bcryptjs");
 const express = require("express");
 const request = require("supertest");
@@ -25,15 +27,17 @@ for (const key of ["VERCEL", "UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN
 
 const db = require("../src/config/database").default;
 const { CloudinaryService } = require("../src/services/cloudinary.service");
-CloudinaryService.uploadImage = async () => ({ publicId: randomUUID(), url: "https://example.test/photo.png" });
+CloudinaryService.uploadImage = async () => ({ publicId: randomUUID(), url: "/logo-bluewaste.png" });
 CloudinaryService.deleteImage = async () => {};
 require("../src/services/report-analysis.service").ReportAnalysisService.analyzeReport = async () => {
   throw new Error("Unexpected analysis of a pre-graded report");
 };
 const app = express();
 app.use(express.json());
+app.use(require("cookie-parser")());
 for (const [route, file] of Object.entries({
   auth: "auth", reports: "report", schedules: "schedule", notifications: "notification",
+  users: "user", "reporting-zones": "reportingZone", "activity-logs": "activity-log",
 })) {
   app.use(["/api/" + route, "/api/v1/" + route], require("../src/routes/" + file + ".routes").default);
 }
@@ -64,6 +68,18 @@ async function client(stage, extra = {}) {
   });
   const [code] = await once(child, "exit");
   assert.equal(code, 0, "Client test failed for " + stage);
+}
+
+// Keep only the synthetic app storage between two separate Flutter processes.
+async function mobile(stage, account, extra = {}) {
+  const dir = await mkdtemp(path.join(tmpdir(), "bluewaste-qa-"));
+  const context = { ...extra, PHASE6_QUEUE: dir, PHASE6_OWNER: account.user.id };
+  try {
+    await client(stage, { ...context, PHASE6_RESTART: "0" });
+    await client(stage, { ...context, PHASE6_RESTART: "1", PHASE6_TOKEN: account.token });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 async function checkStream(user, create) {
@@ -107,6 +123,7 @@ async function checkStream(user, create) {
   }
 }
 
+let dashboard;
 async function run() {
   if (!server.listening) await once(server, "listening");
   assert.equal(await db.user.count(), 0, "Requires an empty, disposable database");
@@ -132,15 +149,23 @@ async function run() {
   await auth(first, "get", "/reports").expect(403);
   await auth(citizen, "get", "/reports/assigned").expect(403);
   const start = await get(citizen, "/notifications/sync");
-  await client("submit");
+  if (process.env.PHASE6_BROWSER === "1") {
+    dashboard = await require("./phase6-browser.cjs").open(app, server, password);
+  }
+  await mobile("submit", citizen);
   const reports = await db.report.findMany({ include: { images: true } });
   assert.equal(reports.length, 1);
   const [report] = reports;
   const route = "/reports/" + report.id;
   assert.equal(report.reporterId, citizen.user.id);
   assert.equal(report.status, "PENDING");
-  assert.equal(report.severity, "MODERATE");
+  const review = process.env.PHASE6D_REVIEW === "1";
+  assert.equal(report.severity, review ? null : "MODERATE");
+  assert.equal(report.isSpam, false);
+  assert.equal(report.spamMarkedAt, null);
+  if (review) assert.equal(report.incidentId, null);
   assert.equal(report.images.length, 2);
+  await dashboard?.checkInbox(report);
   const created = await get(citizen, "/notifications/sync?since=" + start.revision);
   assert.deepEqual(created.created.map(n => n.reportId), [report.id]);
   const notice = "/notifications/" + created.created[0].id;
@@ -169,7 +194,7 @@ async function run() {
   await Promise.all([first, second].map(worker => move(worker, report.id, "IN_PROGRESS").expect(200)));
   await move(second, report.id, "CLEANED").expect(409);
   console.log("PASS web verification, two-worker scheduling and proof gate");
-  await client("cleanup", context);
+  await mobile("cleanup", second, context);
   const record = await get(citizen, route);
   assert.equal(record.status, "CLEANED");
   assert.equal(record.createdAt, context.PHASE6_DATE);
@@ -190,12 +215,24 @@ async function run() {
     userId: other.user.id, type: "SYSTEM", title: "Immediate", message: "Test",
   }));
   console.log("PASS live stream and cross-process backlog");
+  if (dashboard) {
+    // An older linked report must not replace the selected report's Manila date.
+    const details = { cleanupScheduleId: schedule.id, category: report.category,
+      status: "CLEANED", latitude: 7.2, longitude: 125.6, address: "Local coast",
+      description: "Synthetic date comparison", aiCategories: [] };
+    await db.report.create({ data: { ...details, title: "Earlier submission",
+      createdAt: new Date("2026-11-16T11:30:00Z") } });
+    const selected = await db.report.create({ data: { ...details, title: "Midnight submission",
+      createdAt: new Date("2026-11-18T16:15:00Z") } });
+    await dashboard.checkReportDate(selected);
+  }
 }
 
 run().catch(error => {
   console.error(error.message, error.stack?.split("\n").filter(s => s.includes("phase6a-postgres.cjs")));
   process.exitCode = 1;
 }).finally(async () => {
+  await dashboard?.close();
   server.close();
   server.closeAllConnections();
   await db.$disconnect();

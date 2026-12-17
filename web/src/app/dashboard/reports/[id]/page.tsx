@@ -110,6 +110,7 @@ export default async function ReportDetailPage({ params }: PageProps) {
     report.assignedToName ||
     "Assigned Field Worker";
 
+  const needsReview = report.status === "PENDING" && report.category === "no_waste";
   const hasWasteAnalysis = Boolean(
     report.aiModel != null ||
     report.analyzedAt != null ||
@@ -144,7 +145,7 @@ export default async function ReportDetailPage({ params }: PageProps) {
                 Report Details
               </h1>
               <span className="inline-flex items-center rounded-full border border-blue-200 dark:border-blue-500/30 bg-blue-50 dark:bg-blue-950/40 px-2 py-0.5 text-xs font-semibold text-blue-700 dark:text-blue-300 capitalize">
-                {report.category.replace(/_/g, " ")}
+                {needsReview ? "Photo review" : report.category.replace(/_/g, " ")}
               </span>
             </div>
 
@@ -326,10 +327,17 @@ export default async function ReportDetailPage({ params }: PageProps) {
         {/* ── Right Column: AI Analysis & Report Details (5 cols) ── */}
         <div className="space-y-3.5 lg:col-span-5">
           {/* Gemini AI Analysis Panel (Redesigned compact) */}
-          <AiAnalysisPanel
-            hasWaste={hasWasteAnalysis ? report.category !== "no_waste" && report.severity !== "SPAM" : null}
-            severity={report.severity}
-          />
+          {needsReview ? (
+            <section className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+              <h2 className="font-semibold">Photo review needed</h2>
+              <p className="mt-1">The AI could not confirm waste. Check all original photos and the citizen’s comment, then choose Verified or Rejected.</p>
+            </section>
+          ) : (
+            <AiAnalysisPanel
+              hasWaste={hasWasteAnalysis ? report.category !== "no_waste" && report.severity !== "SPAM" : null}
+              severity={report.severity}
+            />
+          )}
 
           {/* Consolidated Report Specification & Personnel Card */}
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-2xs">

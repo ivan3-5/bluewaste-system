@@ -131,8 +131,8 @@ async function run() {
 
   const c = await spam(), d = await spam();
   await db.report.update({ where: { id: c.id }, data: { isSpam: false } });
-  const review = await api(admin, "get", "/reports?isSpam=true").expect(200);
-  assert.ok(review.body.data.some(row => row.id === c.id));
+  const spamList = await api(admin, "get", "/reports?isSpam=true").expect(200);
+  assert.ok(spamList.body.data.some(row => row.id === c.id));
   await restore(admin, c).expect(200);
   await restore(admin, d).expect(200);
   await move(admin, c, "VERIFIED").expect(200);
@@ -194,6 +194,45 @@ async function run() {
   await db.report.update({ where: { id }, data: { isDeleted: true } });
   await submit().expect(409);
   console.log("PASS concurrent submissions, anonymous ownership, key conflicts and deleted reports");
+
+  // Old offline clients may retry the same below-threshold report and photos.
+  const legacy = await spam();
+  await db.report.update({ where: { id: legacy.id }, data: { spamMarkedAt: new Date(0) } });
+  const negative = { clientSubmissionId: randomUUID(), category: "no_waste", isSpamFlagged: true,
+    aiModel: "yolo-tflite", severity: "SPAM", analysisStatus: "CLEAN", analysisWasteCount: 0 };
+  const review = (await submit(negative).expect(201)).body;
+  assert.equal(review.status, "PENDING");
+  assert.equal(review.isSpam, false);
+  assert.equal(review.spamMarkedAt, null);
+  assert.equal(review.severity, null);
+  assert.equal(review.incidentId, null);
+  assert.equal((await submit(negative).expect(201)).body.id, review.id);
+  const secondReview = (await submit({ ...negative, clientSubmissionId: randomUUID() }).expect(201)).body;
+  for (const item of [review, secondReview]) {
+    for (const key of ["citizen-photo-0-0", "citizen-photo-1-0", "citizen-photo-0-0"]) {
+      await upload(citizen, item, key, "REPORT").expect(201);
+    }
+    assert.equal(await db.reportImage.count({ where: { reportId: item.id } }), 2);
+  }
+  const inReview = await api(admin, "get", "/reports?category=no_waste&status=PENDING").expect(200);
+  assert.ok(inReview.body.data.some(r => r.id === review.id));
+  assert.equal((await stored(legacy)).isDeleted, false);
+  // Unassigned workers cannot see this report.
+  await move(first, review, "VERIFIED").expect(404);
+  assert.equal((await stored(review)).status, "PENDING");
+  await move(admin, review, "VERIFIED").expect(200);
+  const confirmed = await stored(review);
+  assert.equal(confirmed.category, "with_waste");
+  assert.ok(confirmed.incidentId);
+  assert.equal((await stored(secondReview)).status, "PENDING");
+  await move(admin, secondReview, "REJECTED").expect(200);
+  assert.equal((await stored(secondReview)).isDeleted, false);
+  assert.equal((await stored(secondReview)).isSpam, false);
+  for (const item of [review, secondReview]) {
+    assert.equal(await db.reportImage.count({ where: { reportId: item.id } }), 2);
+  }
+  assert.equal((await submit(negative).expect(201)).body.status, "VERIFIED");
+  console.log("PASS legacy flags, duplicate retries, retained photos, manual review and old spam retention");
 }
 
 run().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => db.$disconnect());

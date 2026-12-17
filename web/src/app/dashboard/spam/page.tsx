@@ -11,17 +11,10 @@ import { SpamPageSkeleton } from "@/components/skeletons/page-skeletons";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { PaginationControls } from "@/components/ui/pagination";
 
-const RETENTION_DAYS = 3;
 
 const TH_CLASS =
   "sticky top-0 z-10 px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-xs border-b border-slate-200/80 dark:border-slate-800 shadow-xs";
 
-function getAutoDeleteAt(spamMarkedAt?: string | null) {
-  if (!spamMarkedAt) return null;
-  const base = new Date(spamMarkedAt);
-  if (Number.isNaN(base.getTime())) return null;
-  return new Date(base.getTime() + RETENTION_DAYS * 24 * 60 * 60 * 1000);
-}
 
 /** Determines whether spam originated from the citizen (client-side YOLO)
  *  or was auto-flagged by the backend after image upload. */
@@ -65,17 +58,6 @@ export default function SpamReportsPage() {
 
   const pendingAction = deleteSpam.isPending || restoreSpam.isPending;
 
-  const records = useMemo(
-    () =>
-      reports.map((report) => {
-        const autoDeleteAt = getAutoDeleteAt(report.spamMarkedAt);
-        return {
-          ...report,
-          autoDeleteAt,
-        };
-      }),
-    [reports],
-  );
 
   if (isLoading) {
     return <SpamPageSkeleton />;
@@ -86,7 +68,7 @@ export default function SpamReportsPage() {
       <PageHeader
         description={
           <>
-            Review reports flagged as spam. Restore a report to return it to Report Management.
+            Previously flagged reports stay here until reviewed. Restore a report to return it to Report Management.
             {pagination && (
               <>
                 {" "}
@@ -108,22 +90,21 @@ export default function SpamReportsPage() {
                 <th className={TH_CLASS}>Source</th>
                 <th className={TH_CLASS}>Reason</th>
                 <th className={TH_CLASS}>Marked Spam</th>
-                <th className={TH_CLASS}>Auto Delete</th>
                 <th className={TH_CLASS}>Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-              {records.length === 0 ? (
+              {reports.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={6}
                     className="px-4 py-10 text-center text-sm text-slate-500 dark:text-slate-400"
                   >
                     No spam reports
                   </td>
                 </tr>
               ) : (
-                records.map((report) => {
+                reports.map((report) => {
                   const source = getSpamSource(report);
                   return (
                     <tr
@@ -170,11 +151,6 @@ export default function SpamReportsPage() {
                           ? formatDateTime(report.spamMarkedAt)
                           : "-"}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-sm text-slate-600 dark:text-slate-400">
-                        {report.autoDeleteAt
-                          ? formatDateTime(report.autoDeleteAt.toISOString())
-                          : "-"}
-                      </td>
                       <td className="whitespace-nowrap px-4 py-3">
                         <Button
                           size="sm"
@@ -189,7 +165,11 @@ export default function SpamReportsPage() {
                           size="sm"
                           className="rounded-lg bg-red-600 font-semibold text-white hover:bg-red-700"
                           disabled={pendingAction}
-                          onClick={() => void handleAction(report.id, "delete")}
+                          onClick={() => {
+                            if (window.confirm("Remove this report? Restore it instead if the AI flag was incorrect.")) {
+                              void handleAction(report.id, "delete");
+                            }
+                          }}
                         >
                           Delete Now
                         </Button>

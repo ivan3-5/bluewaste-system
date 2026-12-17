@@ -110,6 +110,39 @@ export async function readUploadForm(request: NextRequest): Promise<FormData | N
   }
 }
 
+// Check only photos submitted for inference. A flat frame needs a retake,
+// and must never become a cached clean or spam verdict.
+export async function assessPhoto(bytes: Buffer) {
+  const pixels = await sharp(bytes).removeAlpha().toColourspace("srgb")
+    .resize(640, 640, { fit: "fill", kernel: "nearest" }).raw().toBuffer();
+  for (let channel = 0; channel < 3; channel++) {
+    let low = pixels[channel], high = low;
+    for (let i = channel + 3; i < pixels.length; i += 3) {
+      low = Math.min(low, pixels[i]);
+      high = Math.max(high, pixels[i]);
+      if (high - low > 2) return photoQualityHint(pixels);
+    }
+  }
+  return "flat";
+}
+
+// Advisory only. Sample the same luminance and local contrast as Flutter.
+function photoQualityHint(rgb: Buffer) {
+  const luma = (i: number) => (77 * rgb[i] + 150 * rgb[i + 1] + 29 * rgb[i + 2]) / 256;
+  let light = 0, edges = 0, samples = 0;
+  for (let y = 2; y < 638; y += 4) {
+    for (let x = 2; x < 638; x += 4) {
+      const i = (640 * y + x) * 3;
+      const center = luma(i);
+      const delta = 4 * center - luma(i - 6) - luma(i + 6) - luma(i - 3840) - luma(i + 3840);
+      light += center;
+      edges += delta * delta;
+      samples++;
+    }
+  }
+  if (light < 42 * samples) return "dark";
+  return edges < 36 * samples ? "soft" : null;
+}
 export async function decodeImage(file: File, maxBytes: number) {
   if (file.size === 0 || file.size > maxBytes) return null;
   try {

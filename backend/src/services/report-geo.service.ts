@@ -1,7 +1,6 @@
 import prisma from "../config/database";
 import { ReportStatus, WasteCategory, Severity, Prisma } from "@prisma/client";
 import { GeoCache } from "../utils/geo-cache";
-import { ReportSpamService } from "./report-spam.service";
 import { getReportDateFilter, type ReportDateFilter } from "../utils/report-date-filter";
 import {
   groupReportsByRadius,
@@ -13,6 +12,7 @@ import {
 const visibleMapReport: Prisma.ReportWhereInput = {
   isDeleted: false,
   isSpam: false,
+  NOT: { category: "no_waste" },
   OR: [{ severity: null }, { severity: { not: Severity.SPAM } }],
 };
 
@@ -71,7 +71,6 @@ export class ReportGeoService {
     category?: WasteCategory;
     limit?: string;
   }) {
-    await ReportSpamService.purgeExpiredSpamIfDue();
     const parsedLimit = Number.parseInt(filters?.limit || "", 10);
     const limit = Number.isFinite(parsedLimit)
       ? Math.min(Math.max(parsedLimit, 1), 5000)
@@ -108,7 +107,6 @@ export class ReportGeoService {
   }
 
   static async getHeatmapData(filters?: { limit?: string }) {
-    await ReportSpamService.purgeExpiredSpamIfDue();
 
     const parsedLimit = Number.parseInt(filters?.limit || "", 10);
     const limit = Number.isFinite(parsedLimit)
@@ -156,7 +154,6 @@ export class ReportGeoService {
     category?: WasteCategory;
     limit?: string;
   }) {
-    await ReportSpamService.purgeExpiredSpamIfDue();
 
     const parsedLimit = Number.parseInt(filters?.limit || "", 10);
     const limit = Number.isFinite(parsedLimit)
@@ -260,7 +257,6 @@ export class ReportGeoService {
     hasCleanupSchedule?: string | boolean;
     limit?: string;
   }, includeDetails = true) {
-    await ReportSpamService.purgeExpiredSpamIfDue();
 
     const parsedRadius =
       typeof filters?.radius === "number"

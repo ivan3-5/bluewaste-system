@@ -277,7 +277,8 @@ describe("Spam Notification Identification and Navigation", () => {
 
       expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
       const sql = (vi.mocked(prisma.$queryRaw).mock.calls[0][0] as TemplateStringsArray).join("");
-      expect(sql).toContain(`WHERE "isSpam" OR category = 'no_waste'`);
+      expect(sql).toContain(`WHERE "isSpam" OR severity = 'SPAM'`);
+      expect(sql).toContain(`category = 'no_waste' AND status <> 'PENDING'`);
       expect(sql).toContain('WHERE NOT "isDeleted"');
     });
   });

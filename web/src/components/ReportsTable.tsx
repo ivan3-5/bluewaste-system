@@ -32,6 +32,7 @@ import { PaginationControls, useClientPagination } from "@/components/ui/paginat
 
 type ReportsTableProps = {
   reports: AdminReport[];
+  reviewOnly?: boolean;
   compact?: boolean;
   showControls?: boolean;
 };
@@ -59,6 +60,7 @@ const TH_CLASS =
 
 export function ReportsTable({
   reports,
+  reviewOnly = false,
   compact = false,
   showControls = true,
 }: ReportsTableProps) {
@@ -83,14 +85,16 @@ export function ReportsTable({
   const localReports = useMemo(() => {
     return reports.map((report) => {
       const override = optimisticStatuses[report.id];
-      return override ? { ...report, status: override } : report;
+      return override ? { ...report, status: override,
+        category: override === "VERIFIED" ? "with_waste" as const : report.category } : report;
     });
   }, [reports, optimisticStatuses]);
 
   const visibleReports = useMemo(() => {
     return localReports.filter((report) => {
       // SPAM severity reports are automatically routed to /dashboard/spam
-      if (report.severity === "SPAM") return false;
+      if (report.isSpam || report.severity === "SPAM") return false;
+      if (reviewOnly && !(report.status === "PENDING" && report.category === "no_waste")) return false;
 
       if (statusFilter && report.status !== statusFilter) return false;
 
@@ -113,7 +117,7 @@ export function ReportsTable({
 
       return true;
     });
-  }, [localReports, searchQuery, statusFilter]);
+  }, [localReports, searchQuery, statusFilter, reviewOnly]);
 
   const pagination = useClientPagination(visibleReports, 10);
   const { resetPage } = pagination;
@@ -121,7 +125,7 @@ export function ReportsTable({
   // Auto-reset pagination to page 1 whenever search query or status filter changes
   useEffect(() => {
     resetPage();
-  }, [searchQuery, statusFilter, resetPage]);
+  }, [searchQuery, statusFilter, reviewOnly, resetPage]);
 
   const handleSaveStatus = async (
     report: AdminReport,
@@ -184,8 +188,13 @@ export function ReportsTable({
       {showControls && (
         <div className="flex flex-wrap items-center gap-3 border-b border-slate-200/80 dark:border-slate-800 p-4 bg-slate-50/40 dark:bg-slate-950/40">
 
+          <Link href={reviewOnly ? "/dashboard/reports" : "/dashboard/reports?review=photos"}
+            className="rounded-lg border px-3 py-2 text-sm font-medium text-blue-700 hover:underline dark:text-blue-300">
+            {reviewOnly ? "All reports" : "Needs photo review"}
+          </Link>
           <Select
-            value={statusFilter || "all"}
+            disabled={reviewOnly}
+            value={reviewOnly ? "PENDING" : statusFilter || "all"}
             onValueChange={(val) =>
               setStatusFilter(val === "all" ? "" : (val as AdminReportStatus))
             }
@@ -305,7 +314,9 @@ export function ReportsTable({
                       />
                     </td>
                     <td className="px-4 py-3">
-                      <CategoryBadge category={report.category} />
+                      {report.status === "PENDING" && report.category === "no_waste"
+                        ? <span className="font-medium text-amber-700 dark:text-amber-300">Photo review</span>
+                        : <CategoryBadge category={report.category} />}
                     </td>
                     <td className="px-4 py-3">
                       <SeverityBadge severity={report.severity} analyzed={Boolean(report.analyzedAt || report.wasteCount != null)} showFallback />

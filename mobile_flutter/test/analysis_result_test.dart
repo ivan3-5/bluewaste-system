@@ -1,12 +1,64 @@
 import "dart:io";
+import "dart:typed_data";
 
 import "package:flutter/material.dart";
 import "package:flutter_test/flutter_test.dart";
 import "package:dio/dio.dart";
 import "package:bluewaste_mobile_flutter/src/features/reports/data/detect_service.dart";
+import "package:bluewaste_mobile_flutter/src/features/reports/data/tflite_service.dart";
 import "package:bluewaste_mobile_flutter/src/features/reports/presentation/widgets/report_result_card.dart";
 
 void main() {
+  test("dark and soft photos get advisory hints in both tensor layouts", () {
+    for (final packed in [false, true]) {
+      for (final hint in ["dark", "soft", null]) {
+        const size = 640 * 640;
+        final frame = Float32List(size * 3);
+        for (var i = 0; i < size; i++) {
+          final x = i % 640;
+          final value = hint == "dark" ? x / 6400 : hint == "soft" ? x / 640 : (x % 8) / 8;
+          for (var c = 0; c < 3; c++) {
+            frame[packed ? i * 3 + c : c * size + i] = value;
+          }
+        }
+        expect(hasWastePhotoDetail(frame, packed), isTrue);
+        expect(wastePhotoQuality(frame, packed), hint);
+      }
+    }
+  });
+
+  test("flat frames require a retake in either input layout", () {
+    for (final packed in [false, true]) {
+      final frame = Float32List(640 * 640 * 3);
+      expect(hasWastePhotoDetail(frame, packed), isFalse);
+      for (var i = 0; i < 640 * 640; i++) {
+        frame[packed ? i * 3 : i] = 1;
+      }
+      expect(hasWastePhotoDetail(frame, packed), isFalse);
+      frame.last = 2 / 255;
+      expect(hasWastePhotoDetail(frame, packed), isFalse);
+      frame.last = 1;
+      expect(hasWastePhotoDetail(frame, packed), isTrue);
+    }
+  });
+
+  test("explicit Gemini positives below four are ungraded, not spam", () {
+    for (final count in [1, 2, 3]) {
+      final result = DetectResult.fromJson({
+        "provider": "gemini",
+        "model": "gemini-test",
+        "hasWaste": true,
+        "wasteCount": count,
+        "severity": "None",
+        "categories": ["plastic_bottle"],
+      });
+      expect(result.hasWaste, isTrue);
+      expect(result.isSpam, isFalse);
+      expect(result.severity, WasteSeverity.ungraded);
+      expect(result.severity.dbValue, isNull);
+    }
+  });
+
   test("server YOLO verdict follows severity regardless of reported count", () {
     final spam = DetectResult.fromJson({
       "provider": "yolo",
@@ -63,7 +115,10 @@ void main() {
     expect(WasteSeverity.fromWasteCount(26), WasteSeverity.high);
     expect(WasteSeverity.fromString("CRITICAL"), WasteSeverity.high);
     expect(WasteSeverity.ungraded.dbValue, isNull);
-    expect(WasteSeverity.ungraded.summary(true), "Waste detected. Severity: None.");
+    expect(
+      WasteSeverity.ungraded.summary(true),
+      "Waste detected. Severity: None.",
+    );
   });
 
   test("on-device results identify the TFLite model", () {
@@ -160,7 +215,7 @@ void main() {
       expect(result.isSpam, isTrue);
       expect(result.severity.dbValue, "SPAM");
       expect(result.wasteCount, 3);
-      expect(find.text("No waste detected"), findsOneWidget);
+      expect(find.text("Photo analysis inconclusive"), findsOneWidget);
       expect(find.text("Confidence"), findsNothing);
       expect(find.text("Waste items detected"), findsNothing);
       expect(find.text("3"), findsNothing);

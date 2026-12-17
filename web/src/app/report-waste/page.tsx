@@ -41,6 +41,7 @@ interface ReportAnalysisResult {
 }
 
 interface PhotoResult {
+  photoQuality?: "dark" | "soft" | null;
   hasWaste: boolean;
   wasteCount: number;
   severity: DbSeverity | null;
@@ -266,7 +267,6 @@ export default function ReportWastePage() {
       }
       const analyses = photos.map((photo) => photoAnalysis.get(photo)!.result!);
       const data = analyses.reduce((best, current) => isStrongerPhoto(current, best) ? current : best);
-      const hasSpamPhotos = analyses.some((analysis) => !analysis.hasWaste);
 
       const rawCategoryLabel = data.categories?.[0] ? (CATEGORY_LABELS[data.categories[0]] ?? data.categories[0]) : (data.hasWaste ? "With Waste" : "No Waste");
       const reportTitle = (rawCategoryLabel === "With Waste" || rawCategoryLabel === "No Waste")
@@ -282,8 +282,6 @@ export default function ReportWastePage() {
         longitude: longitude,
         address: address.trim().length > 0 ? address.trim() : undefined,
         isAnonymous: isAnonymous,
-        isSpamFlagged: hasSpamPhotos,
-        spamReason: hasSpamPhotos ? "One or more attached photos were flagged as spam during image analysis." : undefined,
         severity: data.severity,
         analysisStatus: data.hasWaste ? "DIRTY" : "CLEAN",
         analysisWasteCount: data.wasteCount,
@@ -473,7 +471,7 @@ JPG, PNG or WEBP · 4 MB each
                 const entry = photoAnalysis.get(photo);
                 return !entry ? { status: "pending" as const }
                   : entry.error ? { status: "error" as const, message: entry.error }
-                  : { status: entry.result?.hasWaste ? "complete" as const : "spam" as const };
+                  : { status: entry.result?.hasWaste ? "complete" as const : "review" as const };
               })}
               onRetry={isAnalyzing || savedReport ? undefined : (index) => retryPhoto(photos[index])}
               onRemove={isAnalyzing || savedReport ? undefined : (index) => {
@@ -488,7 +486,8 @@ JPG, PNG or WEBP · 4 MB each
               </p>
             )}
 
-            {photos.some((photo) => photoAnalysis.get(photo)?.result?.hasWaste === false) && <p role="alert" className="text-sm text-red-700">Warning: Keeping a spam photo will flag this report as spam. We suggest removing it.</p>}
+            {photos.some((photo) => photoAnalysis.get(photo)?.result?.photoQuality) && <p role="status" className="text-sm text-amber-800">A photo looks dark or blurry. Try more light or hold the camera steady. You can still submit it.</p>}
+            {photos.some((photo) => photoAnalysis.get(photo)?.result?.hasWaste === false) && <p role="status" className="text-sm text-amber-800">Some photos are inconclusive. You can add a clearer photo or submit these for review.</p>}
             {photosPending && <p role="status" className="text-sm text-gray-600">Analyzing all photos…</p>}
 
             {/* Error */}
@@ -592,7 +591,7 @@ JPG, PNG or WEBP · 4 MB each
             <CardContent className="space-y-5 pt-5">
               {!result.hasWaste && (
                 <div className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-                  <p className="font-semibold">Report marked as spam.</p>
+                  <p className="font-semibold">Report submitted for administrator review.</p>
                 </div>
               )}
 

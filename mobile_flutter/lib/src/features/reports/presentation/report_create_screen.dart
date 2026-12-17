@@ -69,7 +69,7 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
 
   /// Detection must have run successfully before submission is allowed.
   bool get _detectionReady => _photoAnalysis.ready(_images);
-  bool get _isSpamFlagged => _photoAnalysis.hasSpam(_images);
+  bool get _hasUncertainPhotos => _photoAnalysis.hasSpam(_images);
   // ── helpers ───────────────────────────────────────────────────────────────
 
   /// Reset the cache when starting a new report.
@@ -343,7 +343,6 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
 
       final result = _detectResult!;
       final effectiveCategory = _category;
-      final effectiveIsSpam = _isSpamFlagged;
       final categoryLabel =
           wasteCategoryLabels[effectiveCategory] ??
           (effectiveCategory == "with_waste" ? "With Waste" : "No Waste");
@@ -361,10 +360,6 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
           "latitude": _latitude!,
           "longitude": _longitude!,
           "isAnonymous": _isAnonymous,
-          "isSpamFlagged": effectiveIsSpam,
-          "spamReason": effectiveIsSpam
-              ? "One or more attached photos were flagged as spam during image analysis."
-              : null,
           "severity": result.severity.dbValue,
           "analysisStatus": result.hasWaste ? "DIRTY" : "CLEAN",
           "analysisWasteCount": result.wasteCount,
@@ -495,7 +490,7 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
   Widget build(BuildContext context) {
     final categories = const [
       MapEntry("with_waste", "With Waste"),
-      MapEntry("no_waste", "No Waste"),
+      MapEntry("no_waste", "Needs photo review"),
     ];
     final rawDescription = _descriptionController.text.trim();
     final missingRequirements = <String>[
@@ -650,7 +645,7 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
 
                 const SizedBox(height: AppSpacing.md),
                 Text(
-                  "Take up to 5 photos of the waste from different angles. Every image will be checked for waste and spam.",
+                  "Take up to 5 photos from different angles. An administrator can review unclear photos.",
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: AppColors.mutedForeground,
                   ),
@@ -803,7 +798,7 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
                   context,
                   Icons.info_outline,
                   AppColors.primary,
-                  "Every photo is analyzed. Remove spam photos before submitting.",
+                  "Every photo is analyzed. You can keep unclear photos for review.",
                 ),
               ],
             ),
@@ -864,7 +859,7 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
                 icon: Icons.photo_camera_rounded,
                 title: "Review Photo & Analysis",
                 subtitle:
-                    "Every photo is checked. Remove any spam photos before submitting.",
+                    "You can add a clearer angle or submit these photos for review.",
               ),
               const SizedBox(height: AppSpacing.md),
               SizedBox(
@@ -888,7 +883,7 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
                               decoration: BoxDecoration(
                                 border: Border.all(
                                   color: isSpam
-                                      ? AppColors.destructive
+                                      ? AppColors.warning
                                       : AppColors.border,
                                   width: isSpam ? 3 : 1,
                                 ),
@@ -899,7 +894,7 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
                                 child: Image.file(
                                   File(image.path),
                                   semanticLabel: isSpam
-                                      ? "Photo ${index + 1}, flagged as spam"
+                                      ? "Photo ${index + 1}, inconclusive"
                                       : "Photo ${index + 1}",
                                   width:
                                       MediaQuery.of(context).size.width * 0.75,
@@ -995,13 +990,16 @@ class _ReportCreateScreenState extends ConsumerState<ReportCreateScreen> {
                   },
                 ),
               ),
-              if (_isSpamFlagged) ...[
+              if (_images.any((image) => _photoAnalysis.results[image]?.photoQuality != null)) ...[
+                const SizedBox(height: AppSpacing.sm),
+                const Text("A photo looks dark or blurry. Try more light or hold the camera steady. You can still submit it."),
+              ],
+              if (_hasUncertainPhotos) ...[
                 const SizedBox(height: AppSpacing.sm),
                 Semantics(
                   liveRegion: true,
                   child: const Text(
-                    "Warning: Keeping a spam photo will flag this report as spam. We suggest removing it.",
-                    style: TextStyle(color: AppColors.destructive),
+                    "Some photos are inconclusive. You can add a clearer photo or submit these for review.",
                   ),
                 ),
               ],

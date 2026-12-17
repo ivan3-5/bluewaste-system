@@ -1,3 +1,5 @@
+export const REVIEW_REASON = "Photo analysis was inconclusive. An administrator will review the report.";
+
 export type WasteSeverityLevel = "HIGH" | "MODERATE" | "LOW" | "SPAM";
 
 export function parseYoloSeverity(value: unknown): WasteSeverityLevel | undefined {

@@ -39,13 +39,14 @@ if (process.env.PHASE6_STAGE === "review") {
     expect(inbox.data.data).toMatchObject([{ type: "NEW_REPORT", reportId: id }]);
     const { data: report } = await api.get(path);
     expect(report).toMatchObject({
-      id, status: "PENDING", severity: "MODERATE", isAnonymous: true,
+      id, status: "PENDING", isSpam: false, isAnonymous: true,
+      severity: process.env.PHASE6D_REVIEW === "1" ? null : "MODERATE",
       createdAt: process.env.PHASE6_DATE,
     });
     expect(report.reporterId).toBeFalsy();
     expect(report.images).toHaveLength(2);
     await api.put(path + "/status", { status: "VERIFIED" });
-    expect((await api.get(path)).data.status).toBe("VERIFIED");
+    expect((await api.get(path)).data).toMatchObject({ status: "VERIFIED", category: "with_waste" });
     await api.post("/schedules", {
       title: "Local cleanup", description: "Synthetic two-worker cleanup",
       latitude: 7.2, longitude: 125.6, barangay: "Test",

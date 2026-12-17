@@ -1,54 +1,11 @@
 import prisma from "../config/database";
 import { ActivityLogService, formatActorName } from "./activity-log.service";
 import { ReportDedupService } from "./report-dedup.service";
-import { env } from "../config/env";
 import { GeoCache } from "../utils/geo-cache";
 
 export class ReportSpamService {
-  private static readonly SPAM_RETENTION_MS =
-    env.SPAM_RETENTION_DAYS * 24 * 60 * 60 * 1000;
-  private static readonly SPAM_PURGE_INTERVAL_MS = 60 * 60 * 1000;
-  private static lastSpamPurgeAt = 0;
-
-  static async purgeExpiredSpamIfDue() {
-    const now = Date.now();
-    if (now - this.lastSpamPurgeAt < this.SPAM_PURGE_INTERVAL_MS) {
-      return;
-    }
-
-    this.lastSpamPurgeAt = now;
-    try {
-      await this.purgeExpiredSpamReports();
-    } catch (error) {
-      console.warn("Failed background spam purge:", error);
-    }
-  }
-
-  static async purgeExpiredSpamReports() {
-    const cutoff = new Date(Date.now() - this.SPAM_RETENTION_MS);
-
-    const result = await prisma.report.updateMany({
-      where: {
-        isDeleted: false,
-        isSpam: true,
-        status: { not: "CLEANED" },
-        cleanupScheduleId: null,
-        spamMarkedAt: {
-          not: null,
-          lte: cutoff,
-        },
-      },
-      data: {
-        isDeleted: true,
-      },
-    });
-
-    if (result.count > 0) {
-      await GeoCache.invalidateAll();
-    }
-
-    return result.count;
-  }
+  // Legacy AI flags have no record of a human decision. Only explicit admin
+  // actions may remove them. Reading reports must never expire submissions.
 
   static async restoreSpam(
     reportId: string,

@@ -17,7 +17,7 @@ export function usePhotoUrl(file: File | null) {
   return preview?.file === file ? preview.url : undefined;
 }
 
-export type PhotoAnalysisStatus = { status: "pending" | "complete" | "spam" | "error"; message?: string };
+export type PhotoAnalysisStatus = { status: "pending" | "complete" | "review" | "error"; message?: string };
 
 function PhotoThumbnail({ file, label, onRemove, onSelect, selected, primary, analysis, onRetry }: {
   analysis?: PhotoAnalysisStatus;
@@ -32,7 +32,7 @@ function PhotoThumbnail({ file, label, onRemove, onSelect, selected, primary, an
   const url = usePhotoUrl(file);
   return (
     <div>
-      <div className={`relative aspect-square overflow-hidden rounded-lg border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-slate-800 ${analysis?.status === "spam" ? "ring-2 ring-red-500" : ""}`}>
+      <div className={`relative aspect-square overflow-hidden rounded-lg border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-slate-800 ${analysis?.status === "review" ? "ring-2 ring-amber-500" : ""}`}>
         {url && <Image src={url} alt={label} fill unoptimized sizes="120px" className="object-cover" />}
         {primary && (
           <span className="absolute bottom-1 left-1 rounded bg-slate-900/85 px-1.5 py-0.5 text-[10px] font-semibold text-white">Primary</span>
@@ -41,7 +41,7 @@ function PhotoThumbnail({ file, label, onRemove, onSelect, selected, primary, an
           <button
             type="button"
             onClick={onSelect}
-            aria-label={`Preview ${label.toLowerCase()}${analysis?.status === "spam" ? " (spam)" : ""}`}
+            aria-label={`Preview ${label.toLowerCase()}${analysis?.status === "review" ? " (inconclusive)" : ""}`}
             aria-pressed={selected}
             className={`absolute inset-0 cursor-pointer rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-blue-600 ${selected ? "ring-2 ring-inset ring-blue-600" : ""}`}
           />
@@ -59,6 +59,7 @@ function PhotoThumbnail({ file, label, onRemove, onSelect, selected, primary, an
       </div>
       <div className="mt-1 text-xs empty:hidden" aria-live="polite">
         {analysis?.status === "pending" && <p>Analyzing…</p>}
+        {analysis?.status === "review" && <p className="text-amber-800">Inconclusive</p>}
         {analysis?.status === "complete" && <p className="text-green-700">Waste detected</p>}
         {analysis?.status === "error" && <><p className="text-red-700">{analysis.message}</p>{onRetry && <button type="button" onClick={onRetry} className="underline">Retry analysis</button>}</>}
       </div>

@@ -4,23 +4,25 @@ import { PageHeader } from "@/components/layout/PageHeader";
 
 export const dynamic = "force-dynamic";
 
-export default async function ReportsPage() {
-  const adminReports = await getDashboardReports(500);
+export default async function ReportsPage({ searchParams }: {
+  searchParams: Promise<{ review?: string }>;
+}) {
+  const reviewOnly = (await searchParams).review === "photos";
+  const adminReports = await getDashboardReports(500, undefined, reviewOnly);
 
   return (
     <div className="space-y-6">
       <PageHeader
         description={
           <>
-            Browse, filter, and sort all submitted coastal waste reports.
-            {adminReports && (
-              <> {adminReports.length} total report{adminReports.length !== 1 ? "s" : ""}.</>
-            )}
+            {reviewOnly ? "Check the original photos before making a decision. Oldest submissions appear first."
+              : "Browse, filter, and sort submitted coastal waste reports."}
+            {" "}Showing {adminReports.length} report{adminReports.length !== 1 ? "s" : ""}.
           </>
         }
       />
 
-      <ReportsTable reports={adminReports} />
+      <ReportsTable key={String(reviewOnly)} reports={adminReports} reviewOnly={reviewOnly} />
     </div>
   );
 }

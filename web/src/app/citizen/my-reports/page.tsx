@@ -288,7 +288,8 @@ export default function MyReportsPage() {
                       <StatusBadge status={report.status} />
                       <div className="h-4 w-px bg-gray-200" />
                       <span className="inline-flex items-center rounded-md bg-gray-50 px-2 py-1 text-xs font-medium text-gray-600 ring-1 ring-inset ring-gray-500/10">
-                        {WASTE_CATEGORY_LABELS[report.category]}
+                        {report.status === "PENDING" && report.category === "no_waste"
+                          ? "Photo review" : WASTE_CATEGORY_LABELS[report.category]}
                       </span>
                       {report.isAnonymous && (
                         <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-1 text-xs font-medium text-slate-600 ring-1 ring-inset ring-slate-500/10">

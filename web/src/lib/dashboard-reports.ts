@@ -133,9 +133,6 @@ function mapDashboardStatus(status: string) {
   return "PENDING" as ReportStatus;
 }
 
-function mapDashboardCategory(analysisStatus: string | null) {
-  return analysisStatus === "CLEAN" ? "no_waste" : "with_waste";
-}
 
 function mapDashboardReport(row: DashboardReportRow): AdminReport {
   const images = Array.isArray(row.images)
@@ -163,9 +160,8 @@ function mapDashboardReport(row: DashboardReportRow): AdminReport {
     id: row.id,
     imageUrl: primaryImage?.imageUrl || row.imageUrl || PLACEHOLDER_IMAGE_URL,
     images,
-    category: mapDashboardCategory(
-      row.analysisStatus,
-    ) as AdminReport["category"],
+    // Admin verification overrides the original photo prediction.
+    category: row.category === "no_waste" ? "no_waste" : "with_waste",
     wasteCount: row.analysisWasteCount ?? null,
     latitude: Number(row.latitude),
     longitude: Number(row.longitude),
@@ -225,7 +221,7 @@ function reportCrewJoin() {
   `;
 }
 
-export async function getDashboardReports(limit: number, period?: DashboardPeriod) {
+export async function getDashboardReports(limit: number, period?: DashboardPeriod, reviewOnly = false) {
   await requireAdmin();
   const reports = period
     ? await prisma.$queryRaw<DashboardReportRow[]>`
@@ -377,7 +373,9 @@ export async function getDashboardReports(limit: number, period?: DashboardPerio
         ) cleaned_by ON TRUE
         WHERE r."isDeleted" = false
           AND r."isSpam" = false
-        ORDER BY r."createdAt" DESC
+          AND r.severity IS DISTINCT FROM 'SPAM'
+          ${reviewOnly ? Prisma.sql`AND r.status = 'PENDING' AND r.category = 'no_waste'` : Prisma.empty}
+        ORDER BY r."createdAt" ${reviewOnly ? Prisma.sql`ASC` : Prisma.sql`DESC`}, r.id
         LIMIT ${limit}
       `;
 
@@ -575,7 +573,7 @@ export async function getDashboardCharts(period: DashboardPeriod) {
     ), graded AS (
       SELECT r."createdAt", r.status,
         CASE
-          WHEN r.severity = 'SPAM' THEN NULL
+          WHEN r.severity = 'SPAM' OR r.category = 'no_waste' OR r."analysisStatus" = 'CLEAN' THEN NULL
           WHEN r.severity::text = 'LOW' THEN 'LOW'
           WHEN r.severity::text IN ('MODERATE', 'MEDIUM') THEN 'MEDIUM'
           WHEN r.severity::text IN ('HIGH', 'CRITICAL') THEN 'HIGH'
@@ -651,7 +649,6 @@ export async function getDashboardCategoryDistribution(period?: DashboardPeriod)
             CASE
               WHEN r."isSpam" = true
                 OR r.category = 'no_waste'
-                OR COALESCE(r."analysisStatus", 'DIRTY') = 'CLEAN'
                 OR r.severity = 'SPAM'
                 THEN 'no_waste'
               ELSE 'with_waste'
@@ -659,6 +656,7 @@ export async function getDashboardCategoryDistribution(period?: DashboardPeriod)
             COUNT(*)::bigint AS count
           FROM "Report" r
           WHERE r."isDeleted" = false
+            AND NOT (r.status = 'PENDING' AND r.category = 'no_waste' AND NOT r."isSpam" AND r.severity IS NULL)
             AND r."createdAt" >= ((${period.startDate}::timestamp AT TIME ZONE 'Asia/Manila') AT TIME ZONE 'UTC')
             AND r."createdAt" < ((${period.endDate}::timestamp AT TIME ZONE 'Asia/Manila') AT TIME ZONE 'UTC')
           GROUP BY 1
@@ -676,7 +674,6 @@ export async function getDashboardCategoryDistribution(period?: DashboardPeriod)
             CASE
               WHEN r."isSpam" = true
                 OR r.category = 'no_waste'
-                OR COALESCE(r."analysisStatus", 'DIRTY') = 'CLEAN'
                 OR r.severity = 'SPAM'
                 THEN 'no_waste'
               ELSE 'with_waste'
@@ -684,6 +681,7 @@ export async function getDashboardCategoryDistribution(period?: DashboardPeriod)
             COUNT(*)::bigint AS count
           FROM "Report" r
           WHERE r."isDeleted" = false
+            AND NOT (r.status = 'PENDING' AND r.category = 'no_waste' AND NOT r."isSpam" AND r.severity IS NULL)
           GROUP BY 1
         )
         SELECT
@@ -722,6 +720,7 @@ export async function getDashboardSeverityDistribution(
           WHERE r."isDeleted" = false
             AND r."isSpam" = false
             AND (r.severity IS NULL OR r.severity <> 'SPAM')
+            AND r.category = 'with_waste' AND r."analysisStatus" IS DISTINCT FROM 'CLEAN'
             AND r."createdAt" >= ((${period.startDate}::timestamp AT TIME ZONE 'Asia/Manila') AT TIME ZONE 'UTC')
             AND r."createdAt" < ((${period.endDate}::timestamp AT TIME ZONE 'Asia/Manila') AT TIME ZONE 'UTC')
           GROUP BY 1
@@ -750,6 +749,7 @@ export async function getDashboardSeverityDistribution(
           WHERE r."isDeleted" = false
             AND r."isSpam" = false
             AND (r.severity IS NULL OR r.severity <> 'SPAM')
+            AND r.category = 'with_waste' AND r."analysisStatus" IS DISTINCT FROM 'CLEAN'
           GROUP BY 1
         )
         SELECT

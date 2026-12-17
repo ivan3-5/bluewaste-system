@@ -4,8 +4,7 @@ HuggingFace Space — Gradio SDK + ZeroGPU
 
 Two-layer waste analysis pipeline:
   Layer 1: yolov8n.pt  (COCO) — spam filter (is there any object at all?)
-  Layer 2: weights/best.pt — custom waste classifier
-           Classes: plastic, glass, metal, paper, organic, other
+  Layer 2: weights/best.pt — YOLO26s detector, 13 marine debris classes
 
 Gradio named API:
   POST /gradio_api/call/analyze
@@ -318,9 +317,16 @@ def _detect_gpu(image: Image.Image) -> dict:
 # Gradio wrappers (PIL input, dict output)
 # ═════════════════════════════════════════════════════════════════════════════
 
+def has_photo_detail(image: Image.Image) -> bool:
+    sample = image.convert("RGB").resize((640, 640), Image.Resampling.NEAREST)
+    return any(high - low > 2 for low, high in sample.getextrema())
+
+
 def analyze_fn(image: Optional[Image.Image]) -> dict:
     if image is None:
         return {"error": "No image provided."}
+    if not has_photo_detail(image):
+        return {"error": "No visible detail. Retake the photo in better light."}
     started = perf_counter()
     try:
         result = _analyze_gpu(image)
@@ -340,12 +346,16 @@ def analyze_fn(image: Optional[Image.Image]) -> dict:
 def predict_fn(image: Optional[Image.Image]) -> dict:
     if image is None:
         return {"error": "No image provided."}
+    if not has_photo_detail(image):
+        return {"error": "No visible detail. Retake the photo in better light."}
     return _predict_gpu(image, include_annotated=False)
 
 
 def detect_fn(image: Optional[Image.Image]) -> dict:
     if image is None:
         return {"error": "No image provided."}
+    if not has_photo_detail(image):
+        return {"error": "No visible detail. Retake the photo in better light."}
     return _detect_gpu(image)
 
 
@@ -356,7 +366,7 @@ def detect_fn(image: Optional[Image.Image]) -> dict:
 with gr.Blocks(title="BlueWaste YOLO Analyzer", theme=gr.themes.Soft()) as demo:
     gr.Markdown("""
     # ♻️ BlueWaste YOLO Analyzer
-    **Two-layer YOLOv8 waste detection pipeline powered by ZeroGPU.**
+    **YOLOv8n object check and YOLO26s marine debris detection on ZeroGPU.**
 
     | Layer | Model | Purpose |
     |---|---|---|
@@ -364,7 +374,7 @@ with gr.Blocks(title="BlueWaste YOLO Analyzer", theme=gr.themes.Soft()) as demo:
     | 2 | `weights/best.pt` (custom) | Waste classification |
 
     **Severity scoring** — based on the total number of waste items detected by `best.pt`:
-    `26+` → High · `14–25` → Medium · `4–13` → Low · `1–3` → No severity
+    `26+` → High · `14–25` → Medium · `4–13` → Low · `0–3` → Below threshold (SPAM)
     """)
 
     with gr.Tabs():

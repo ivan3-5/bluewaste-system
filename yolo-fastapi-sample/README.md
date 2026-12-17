@@ -16,7 +16,7 @@ tags:
   - object-detection
   - garbage-classification
 license: mit
-short_description: YOLOv8 waste detection API for BlueWaste system
+short_description: YOLOv8n and YOLO26s waste detection API for BlueWaste
 ---
 
 # BlueWaste YOLO Analyzer
@@ -36,10 +36,17 @@ Hugging Face Spaces can run it with ZeroGPU. For local setup, install
 
 ## Analysis pipeline
 
+All three inference endpoints ask for a retake when a 640 × 640 RGB sample
+has a range of two levels or less in every channel. The response contains
+an `error` and no severity. A detailed photo can still be blurry or dark.
+
 **Layer 1** — `yolov8n.pt` (COCO): Spam filter — checks if any visible object exists in the image.
 
-**Layer 2** — `weights/best.pt` (custom-trained): Classifies waste with 6 classes:
-`plastic`, `glass`, `metal`, `paper`, `organic`, `other`
+**Layer 2** uses the YOLO26s detector in `weights/best.pt`. Its 13 marine
+debris classes are listed in [model index order](config/waste-dataset.yaml).
+The dataset paths are placeholders. Check the label IDs in your own dataset
+before training. The bundled `best.onnx` describes a different segmentation
+model and cannot stand in for this checkpoint in a comparison.
 
 **Severity scoring** based on the total number of waste items detected (`waste_count`):
 

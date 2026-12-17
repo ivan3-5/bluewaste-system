@@ -225,8 +225,8 @@ export default function SubmitReportPage() {
   }, null);
   const analysisError = photos.map((photo) => photoAnalysis.get(photo)?.error).filter(Boolean).join(" ");
   const decisionMessage = photos.some((photo) => photoAnalysis.get(photo)?.result?.decision.retakeRecommended)
-    ? "Please retake unclear photos for a better analysis." : "";
-  const hasSpamPhotos = photos.some((photo) => {
+    ? "Try more light or hold the camera steady for a clearer photo. You can still submit." : "";
+  const hasUncertainPhotos = photos.some((photo) => {
     const result = photoAnalysis.get(photo)?.result;
     return result && (!result.has_waste || result.severity === "SPAM");
   });
@@ -391,7 +391,7 @@ export default function SubmitReportPage() {
 
     const decisionPayload = payload?.decision ?? {};
     const isUncertain = toBoolean(decisionPayload?.is_uncertain, false);
-    const retakeRecommended = toBoolean(
+    const retakeRecommended = payload.photoQuality === "dark" || payload.photoQuality === "soft" || toBoolean(
       decisionPayload?.retake_recommended,
       isUncertain,
     );
@@ -492,7 +492,7 @@ export default function SubmitReportPage() {
       return;
     }
 
-    // Retained spam photos are flagged for review by the backend.
+    // Submit the strongest result and retain every selected photo for review.
 
     const trimmedDescription = description.trim();
     if (trimmedDescription.length > 0 && trimmedDescription.length < 10) {
@@ -522,8 +522,6 @@ export default function SubmitReportPage() {
         latitude: location.lat,
         longitude: location.lng,
         isAnonymous: isAnonymous,
-        isSpamFlagged: hasSpamPhotos,
-        spamReason: hasSpamPhotos ? "One or more attached photos were flagged as spam during image analysis." : undefined,
         // Analysis data from the client-side YOLO /analyze pipeline
         severity: severityToSave,
         analysisStatus: analysisResult?.status ?? null,
@@ -784,7 +782,7 @@ export default function SubmitReportPage() {
                   />
                 )}
                 <div className="space-y-2 border-t p-3">
-                  <p className="text-xs text-gray-600">Every photo is analyzed. Remove any spam photos before submitting.</p>
+                  <p className="text-xs text-gray-600">Every photo is analyzed. You can submit unclear photos for review.</p>
                   <ReportPhotoThumbnails
                     files={photos}
                     onSelect={setSelectedPhoto}
@@ -794,12 +792,12 @@ export default function SubmitReportPage() {
                       const entry = photoAnalysis.get(photo);
                       return !entry ? { status: "pending" as const }
                         : entry.error ? { status: "error" as const, message: entry.error }
-                        : { status: entry.result && (!entry.result.has_waste || entry.result.severity === "SPAM") ? "spam" as const : "complete" as const };
+                        : { status: entry.result && (!entry.result.has_waste || entry.result.severity === "SPAM") ? "review" as const : "complete" as const };
                     })}
                     onRetry={isSubmitting ? undefined : (index) => retryPhoto(photos[index])}
                     onRemove={isSubmitting ? undefined : removePhoto}
                   />
-                  {hasSpamPhotos && <p role="alert" className="text-xs text-red-700">Warning: Keeping a spam photo will flag this report as spam. We suggest removing it.</p>}
+                  {hasUncertainPhotos && <p role="status" className="text-xs text-amber-800">Some photos are inconclusive. You can add a clearer photo or submit these for review.</p>}
                   {fileError && <p role="alert" className="text-xs text-red-700">{fileError}</p>}
                 </div>
               </div>

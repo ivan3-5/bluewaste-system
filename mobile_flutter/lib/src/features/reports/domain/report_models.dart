@@ -136,6 +136,10 @@ class ReportRecord {
   bool get hasDetectedWaste =>
       category.toLowerCase() != "no_waste" && severity != "SPAM";
 
+  String get categoryLabel => status == "PENDING" && category == "no_waste"
+      ? "Photo review"
+      : wasteCategoryLabels[category] ?? category;
+
   String get displayTitle => _cleanWasteTitle(title);
 
   Map<String, dynamic> toJson() => {

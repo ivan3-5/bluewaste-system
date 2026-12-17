@@ -1,4 +1,4 @@
-# Ultralytics dataset configuration for waste detection.
+# Class order from the bundled YOLO26s best.pt and mobile best.tflite.
 # Update `path`, `train`, `val`, and `test` to your dataset locations.
 
 path: ./datasets/waste-v1
@@ -7,9 +7,16 @@ val: images/val
 test: images/test
 
 names:
-  0: plastic
-  1: glass
-  2: metal
-  3: paper
-  4: organic
-  5: other
+  0: box_shaped_case
+  1: buoy
+  2: fishing_net
+  3: fragment
+  4: other_bottle
+  5: other_container
+  6: other_fishing_gear
+  7: other_string
+  8: others
+  9: pet_bottle
+  10: plastic_bag
+  11: rope
+  12: styrene_foam

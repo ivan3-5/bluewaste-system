@@ -26,7 +26,7 @@ class WasteAnalysisSummary extends StatelessWidget {
           ),
         ),
         const SizedBox(height: AppSpacing.xs),
-        Text(hasWaste ? "Waste detected" : "No waste detected"),
+        Text(hasWaste ? "Waste detected" : "Photo analysis inconclusive"),
         const SizedBox(height: AppSpacing.xs),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,

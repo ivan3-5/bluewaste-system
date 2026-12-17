@@ -1,6 +1,8 @@
 vi.mock("@/lib/upload-guard", async (load) => ({ ...await load<typeof import("@/lib/upload-guard")>(), checkUpload: vi.fn() }));
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { readFileSync } from "node:fs";
+import sharp from "sharp";
 
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),
@@ -29,17 +31,19 @@ const yoloPayload = {
   message: "Waste detected.",
 };
 
-function request() {
+const photo = new Uint8Array(readFileSync(new URL("../public/logo-bluewaste.png", import.meta.url)));
+
+function request(bytes = photo) {
   const form = new FormData();
-  form.append("image", new File([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64")], "test.png", { type: "image/png" }));
+  form.append("image", new File([bytes], "test.png", { type: "image/png" }));
   form.append("latitude", "1");
   form.append("longitude", "2");
   return new NextRequest("http://localhost/api/ai/analyze-report", { method: "POST", body: form });
 }
 
-function legacyRequest(saveIfDirty = false) {
+function legacyRequest(saveIfDirty = false, bytes = photo) {
   const form = new FormData();
-  form.append("image", new File([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64")], "test.png", { type: "image/png" }));
+  form.append("image", new File([bytes], "test.png", { type: "image/png" }));
   if (saveIfDirty) form.append("saveIfDirty", "true");
   return new NextRequest("http://localhost/api/analyze-waste", {
     method: "POST", body: form, headers: { Authorization: "Bearer test" },
@@ -60,6 +64,40 @@ describe("web image analysis", () => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it.each(["dark", "soft", null])("keeps cached negatives pending with a nonblocking quality hint %s", async (hint) => {
+    vi.stubEnv("USE_GEMINI", "false");
+    const raw = Buffer.alloc(640 * 640 * 3);
+    for (let i = 0; i < raw.length; i += 3) {
+      const x = (i / 3) % 640;
+      const level = hint === "dark" ? x / 25 : hint === "soft" ? x / 3 : (x % 8) * 32;
+      raw.fill(Math.floor(level), i, i + 3);
+    }
+    const bytes = new Uint8Array(await sharp(raw, { raw: { width: 640, height: 640, channels: 3 } }).png().toBuffer());
+    mocks.query.mockResolvedValueOnce([{ aiModel: "yolo", hasWaste: false, severity: "SPAM", wasteCount: 0 }]);
+    const response = await POST(request(bytes));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ status: "PENDING", needsReview: true, photoQuality: hint, cached: true });
+  });
+
+  it.each(["black", "white", "grey", "blue"])("asks for a retake on a flat %s frame before analysis", async (background) => {
+    const blank = new Uint8Array(await sharp({ create: { width: 120, height: 80, channels: 3, background } }).png().toBuffer());
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    mocks.query.mockClear();
+    for (const response of [await POST(request(blank)), await legacyPOST(legacyRequest(true, blank))]) {
+      expect(response.status).toBe(422);
+      expect(await response.text()).toMatch(/retake/i);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect(mocks.query).not.toHaveBeenCalled();
+  });
+
+  it("merges model classes into the same categories as mobile without losing counts", () => {
+    expect(normalizeYoloResult({ severity: "LOW", labels: [
+      { label: " PET_BOTTLE ", count: 2 }, "other_bottle", "styrene_foam", "other_fishing_gear",
+    ] })).toMatchObject({ categories: ["plastic_bottle", "styrofoam", "fishing_net"], wasteCount: 5 });
   });
 
   it("uses YOLO by default and normalizes its structured result", async () => {
@@ -254,8 +292,8 @@ describe("web image analysis", () => {
     stubAnalysis();
     const response = await POST(request());
     expect(await response.json()).toMatchObject({
-      hasWaste: false, severity: "SPAM", wasteCount: 0, status: "REJECTED",
-      message: "No waste detected. Severity: None.",
+      hasWaste: false, severity: "SPAM", wasteCount: 0, status: "PENDING", needsReview: true,
+      message: "You can submit this photo for administrator review.",
     });
 
     stubAnalysis();

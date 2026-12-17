@@ -1,8 +1,8 @@
-import { checkUpload, decodeImage, readUploadForm } from "@/lib/upload-guard";
+import { checkUpload, decodeImage, assessPhoto, readUploadForm } from "@/lib/upload-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { classifyYoloPayload, inferWasteCategory } from "@/lib/waste-classification";
-import { requestYoloPayload, YoloRequestError } from "@/lib/ai/yolo";
-import { dbSeverityToAiLabel, formatWasteAnalysis, parseYoloSeverity, severityFromWasteCount } from "@/lib/severity";
+import { normalizeYoloResult, requestYoloPayload, YoloRequestError } from "@/lib/ai/yolo";
+import { dbSeverityToAiLabel, formatWasteAnalysis, severityFromWasteCount } from "@/lib/severity";
 import { analyzeImageWithGemini } from "@/lib/ai/gemini";
 import { validateGeminiResult } from "@/lib/ai/validator";
 
@@ -171,6 +171,10 @@ export async function POST(request: NextRequest) {
 
     const imageBuffer = await decodeImage(image, MAX_FILE_SIZE_BYTES);
     if (!imageBuffer) return NextResponse.json({ message: "Invalid image content." }, { status: 400 });
+    const photoQuality = await assessPhoto(imageBuffer);
+    if (photoQuality === "flat") {
+      return toJsonError(422, "No visible detail. Retake the photo in better light.");
+    }
 
     let raw: unknown;
     let providerModel: string;
@@ -200,32 +204,14 @@ export async function POST(request: NextRequest) {
     }
     const yoloJson = raw as YoloApiResponse;
     const yoloData = yoloJson;
-    const yoloSeverity = providerSetting === "false" ? parseYoloSeverity(yoloData.severity) : undefined;
-    if (providerSetting === "false" && !yoloSeverity) {
-      throw new YoloRequestError("invalid-severity");
-    }
-
+    const yolo = providerSetting === "false" ? normalizeYoloResult(raw) : undefined;
+    const yoloSeverity = yolo?.severity;
     const isYoloSpam = yoloSeverity === "SPAM";
     const classification = classifyYoloPayload(isYoloSpam ? {} : yoloJson);
     const labels = !isYoloSpam && Array.isArray(yoloData.labels) ? yoloData.labels : classification.labels;
-    const labelNames = labels.flatMap((label: unknown) => {
-      if (typeof label === "string") return [label];
-      if (label && typeof label === "object" && "label" in label && typeof label.label === "string") return [label.label];
-      return [];
-    });
-    const labelItemTotal = labels.reduce((total: number, label: unknown) => {
-      if (label && typeof label === "object" && "count" in label) {
-        return total + Math.max(1, toNonNegativeInt((label as { count?: unknown }).count) ?? 1);
-      }
-      return total + (typeof label === "string" || (label && typeof label === "object") ? 1 : 0);
-    }, 0);
-    const reportedCount =
-      toNonNegativeInt(yoloData.waste_count) ??
-      toNonNegativeInt(yoloData.count) ??
-      Math.max(classification.totalItems, labelItemTotal);
-
-    const hasWaste = yoloSeverity ? yoloSeverity !== "SPAM" : yoloData.has_waste === true;
-    const wasteCount = hasWaste ? reportedCount : 0;
+    const labelNames = yolo?.categories ?? labels.filter((label): label is string => typeof label === "string");
+    const hasWaste = yolo?.hasWaste ?? (yoloData.has_waste === true);
+    const wasteCount = yolo?.wasteCount ?? (hasWaste ? toNonNegativeInt(yoloData.waste_count) ?? 0 : 0);
     const rawCount = wasteCount;
     const status: DecisionStatus = hasWaste ? "DIRTY" : "CLEAN";
     const dbSeverity = yoloSeverity ?? severityFromWasteCount(wasteCount);
@@ -325,6 +311,7 @@ export async function POST(request: NextRequest) {
       waste_count: wasteCount,
       count: rawCount,
       decision,
+      needsReview: !hasWaste, photoQuality,
       thresholds,
       model: modelInfo,
       aiModel: providerModel,

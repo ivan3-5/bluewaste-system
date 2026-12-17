@@ -511,9 +511,7 @@ class _ReportCardItem extends StatelessWidget {
                                     const SizedBox(width: 6),
                                     AppStatusPill(
                                       label:
-                                          wasteCategoryLabels[report
-                                              .category] ??
-                                          report.category,
+                                          report.categoryLabel,
                                       color: categoryColor,
                                     ),
                                   ],
@@ -791,8 +789,7 @@ class _ReportDetailSheet extends StatelessWidget {
                         ),
                         AppStatusPill(
                           label:
-                              wasteCategoryLabels[report.category] ??
-                              report.category,
+                              report.categoryLabel,
                           color: categoryColor,
                         ),
                         if (report.severity != null)

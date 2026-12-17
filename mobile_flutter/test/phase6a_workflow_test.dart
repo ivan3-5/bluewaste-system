@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:bluewaste_mobile_flutter/src/core/storage/session_storage.dart';
@@ -46,7 +47,17 @@ void main() {
   test('loopback API workflow $stage', () async {
     final base = env['PHASE6_URL']!;
     expect(base, matches(RegExp(r'^http://127\.0\.0\.1:\d+/api$')));
-    final dir = await Directory.systemTemp.createTemp('bluewaste-qa-');
+    final dir = Directory(env['PHASE6_QUEUE']!);
+    expect(
+      await dir.parent.resolveSymbolicLinks(),
+      await Directory.systemTemp.resolveSymbolicLinks(),
+    );
+    expect(
+      dir.uri.pathSegments.where((s) => s.isNotEmpty).last,
+      matches(RegExp(r'^bluewaste-qa-[a-zA-Z0-9]+$')),
+    );
+    final restart = env['PHASE6_RESTART'] == '1';
+    final checkpoint = File('${dir.path}/checkpoint.json');
     Hive.init(dir.path);
     const channel = MethodChannel('plugins.flutter.io/path_provider');
     final messenger =
@@ -61,17 +72,24 @@ void main() {
       dio.close(force: true);
       messenger.setMockMethodCallHandler(channel, null);
       await Hive.close();
-      await dir.delete(recursive: true);
     });
     final submitting = stage == 'submit';
-    final login = await dio.post<Map<String, dynamic>>(
-      '/auth/login',
-      data: {
-        'email': submitting ? 'citizen@example.test' : 'second@example.test',
-        'password': env['PHASE6_PASSWORD']!,
-      },
-    );
-    final session = _Session(login.data!);
+    final session = restart
+        ? _Session({
+            'token': env['PHASE6_TOKEN']!,
+            'user': {'id': env['PHASE6_OWNER']!},
+          })
+        : _Session(
+            (await dio.post<Map<String, dynamic>>(
+              '/auth/login',
+              data: {
+                'email': submitting
+                    ? 'citizen@example.test'
+                    : 'second@example.test',
+                'password': env['PHASE6_PASSWORD']!,
+              },
+            )).data!,
+          );
     final token = await session.readToken();
     dio.options.headers['Authorization'] = 'Bearer $token';
     final service = ReportService(dio, submissionRetryWindow: Duration.zero);
@@ -85,6 +103,38 @@ void main() {
     expect(changes.current, isEmpty);
     final queue = OfflineService(service, session);
     const photo = 'assets/images/logo-final.png';
+    if (restart) {
+      final pending = (await queue.getQueuedReports()).single;
+      expect(pending.toJson(), jsonDecode(await checkpoint.readAsString()));
+      expect(pending.userId, env['PHASE6_OWNER']);
+      expect(pending.imagePaths, hasLength(submitting ? 2 : 1));
+      final original = await File(photo).readAsBytes();
+      for (final path in pending.imagePaths) {
+        expect(await File(path).readAsBytes(), orderedEquals(original));
+      }
+      await queue.syncOfflineReports();
+      expect(await queue.getQueuedReports(), isEmpty);
+      if (submitting) {
+        final report = (await service.getMyReports()).data.single;
+        expect(report.status, 'PENDING');
+        expect(report.images, hasLength(2));
+        expect(report.id, pending.remoteReportId);
+        expect(
+          (await inbox.getNotifications()).data.single.reportId,
+          report.id,
+        );
+      } else {
+        final record = await service.getReportById(env['PHASE6_REPORT']!);
+        expect(record.status, 'CLEANED');
+        expect(
+          record.images
+              .singleWhere((image) => image.type == 'CLEANUP')
+              .uploadedById,
+          pending.userId,
+        );
+      }
+      return;
+    }
     // Drop only successful replies. The real server has committed each write.
     final lose = [
       if (submitting) '/reports',
@@ -111,18 +161,20 @@ void main() {
       ),
     );
     if (submitting) {
+      final review = env['PHASE6D_REVIEW'] == '1';
       final result = await service.submitFullReport(
         data: {
           'title': 'Test coast',
           'description': 'Synthetic citizen report',
-          'category': 'with_waste',
+          'category': review ? 'no_waste' : 'with_waste',
           'latitude': 7.2,
           'longitude': 125.6,
           'address': 'Local coast',
           'isAnonymous': true,
-          'severity': 'MODERATE',
-          'analysisWasteCount': 14,
-          'analysisStatus': 'DIRTY',
+          if (review) 'isSpamFlagged': true,
+          'severity': review ? 'SPAM' : 'MODERATE',
+          'analysisWasteCount': review ? 0 : 14,
+          'analysisStatus': review ? 'CLEAN' : 'DIRTY',
           'aiModel': 'yolo-tflite',
         },
         images: [XFile(photo), XFile(photo)],
@@ -141,37 +193,24 @@ void main() {
     }
     final pending = (await queue.getQueuedReports()).single;
     expect(lose, hasLength(1));
-    for (var i = 0; i < 2; i++) {
-      await Hive.close();
-      final saved = (await queue.getQueuedReports()).single;
-      expect(saved.id, pending.id);
-      expect(saved.userId, (await session.readUserJson())['id']);
-      expect(saved.failed, isFalse, reason: saved.lastError);
-      await queue.syncOfflineReports();
-    }
+    await Hive.close();
+    await queue.syncOfflineReports();
     expect(lose, isEmpty);
-    expect(await queue.getQueuedReports(), isEmpty);
+    final saved = (await queue.getQueuedReports()).single;
+    expect(saved.id, pending.id);
+    expect(saved.userId, env['PHASE6_OWNER']);
+    expect(saved.failed, isFalse, reason: saved.lastError);
+    expect(saved.remoteReportId, isNotEmpty);
+    await checkpoint.writeAsString(jsonEncode(saved.toJson()), flush: true);
     if (submitting) {
-      final report = (await service.getMyReports()).data.single;
-      expect(report.status, 'PENDING');
-      expect(report.images, hasLength(2));
       expect(
         await changes.moveNext().timeout(const Duration(seconds: 8)),
         isTrue,
       );
-      expect(changes.current.single.reportId, report.id);
+      expect(changes.current.single.reportId, saved.remoteReportId);
       expect(
         (await inbox.getNotifications()).data.single.id,
         changes.current.single.id,
-      );
-    } else {
-      final record = await service.getReportById(env['PHASE6_REPORT']!);
-      expect(record.status, 'CLEANED');
-      expect(
-        record.images
-            .singleWhere((image) => image.type == 'CLEANUP')
-            .uploadedById,
-        (await session.readUserJson())['id'],
       );
     }
   });

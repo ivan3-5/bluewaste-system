@@ -90,7 +90,7 @@ describe("background report analysis", () => {
     }));
   });
 
-  it("stores explicit YOLO spam with two detections", async () => {
+  it("keeps a below-threshold YOLO result pending for admin review", async () => {
     prismaMock.report.findUnique.mockResolvedValue({
       id: "report-1", images: [{ imageUrl: "https://example.com/image.png" }],
       analyzedAt: null, severity: null, reporterId: null,
@@ -106,9 +106,30 @@ describe("background report analysis", () => {
 
     expect(prismaMock.report.update).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
-        isSpam: true, severity: "SPAM", analysisStatus: "CLEAN", category: "no_waste", analysisWasteCount: 0,
+        isSpam: false, spamMarkedAt: null, severity: null, analysisStatus: "CLEAN",
+        category: "no_waste", analysisWasteCount: 0, aiReason: expect.stringContaining("review"),
       }),
     }));
+  });
+
+  it.each([
+    { severity: "SPAM", count: 0 },
+    { severity: "SPAM", labels: [null] },
+    { severity: "HIGH", labels: ["  "] },
+    { severity: "LOW", labels: [{ label: "other", count: -1 }] },
+    { severity: "LOW", labels: ["rope"], waste_count: 1.5 },
+    { severity: "LOW", labels: ["rope"], waste_count: 2147483648 },
+  ])("keeps malformed detections available for review %#", async (payload) => {
+    prismaMock.report.findUnique.mockResolvedValue({
+      id: "report-1", images: [{ imageUrl: "https://example.com/image.png" }],
+      analyzedAt: null, severity: null, reporterId: null,
+    } as never);
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(new Response("image"))
+      .mockResolvedValueOnce(Response.json({ event_id: "event-1" }))
+      .mockResolvedValueOnce(new Response(`event: complete\ndata: ${JSON.stringify([payload])}\n\n`)));
+    await ReportAnalysisService.analyzeReport("report-1");
+    expect(prismaMock.report.update).not.toHaveBeenCalled();
   });
 
   it("leaves the report unanalyzed when YOLO returns no grade", async () => {

@@ -2,13 +2,12 @@ import { createHash } from "node:crypto";
 import { logger } from "../utils/logger";
 import prisma from "../config/database";
 import { assignedWorkerFilter } from "./report-assignment";
-import { ImageType, ReportStatus, WasteCategory, Prisma, Role, NotificationType, Severity, AnalysisStatus } from "@prisma/client";
+import { ImageType, ReportStatus, WasteCategory, Prisma, Role, NotificationType, Severity } from "@prisma/client";
 import { getPaginationParams, buildPaginatedResponse } from "../utils/pagination";
 import { NotificationService } from "./notification.service";
 import { GeoCache } from "../utils/geo-cache";
-import { formatWasteAnalysis, parseYoloSeverity, severityFromWasteCount } from "../utils/severity";
+import { REVIEW_REASON, formatWasteAnalysis, parseYoloSeverity, severityFromWasteCount } from "../utils/severity";
 import { getReportDateFilter, type ReportDateFilter } from "../utils/report-date-filter";
-import { ReportSpamService } from "./report-spam.service";
 import { ReportDedupService } from "./report-dedup.service";
 import { ReportingZoneService, OUTSIDE_ZONE_MESSAGE } from "./reportingZone.service";
 import { ScheduleService } from "./schedule.service";
@@ -142,24 +141,21 @@ export class ReportCrudService {
       throw new Error(OUTSIDE_ZONE_MESSAGE);
     }
 
-    await ReportSpamService.purgeExpiredSpamIfDue();
 
-    const clientSpamFlagged = data.isSpamFlagged === true;
-    const category = yoloSeverity ? (yoloSeverity === "SPAM" ? "no_waste" : "with_waste") : data.category;
-    const resolvedSpamReason = clientSpamFlagged
-      ? (data.spamReason ?? "No waste detected in the submitted photo")
-      : category === "no_waste"
-        ? "No visible waste or pollution detected in the submitted image."
-        : null;
-    const isSpam = clientSpamFlagged || category === "no_waste";
+    // Older offline clients flagged the entire batch when *any* photo was
+    // inconclusive. Preserve a positive result from the strongest photo.
     const wasteCount = yoloSeverity === "SPAM" ? 0 : data.analysisWasteCount;
     const hasWasteCount = typeof wasteCount === "number" && wasteCount >= 0;
-    const resolvedSeverity = isSpam
-      ? "SPAM"
-      : yoloSeverity ?? (hasWasteCount
-        ? severityFromWasteCount(wasteCount)
-        : data.severity === "CRITICAL" ? "HIGH" : data.severity);
-    const aiReason = isSpam || yoloSeverity || hasWasteCount
+    const grade = yoloSeverity ?? (hasWasteCount
+      ? severityFromWasteCount(wasteCount)
+      : data.severity === "CRITICAL" ? "HIGH" : data.severity);
+    const needsReview = yoloSeverity ? yoloSeverity === "SPAM" :
+      grade === "SPAM" || data.severity === "SPAM" || data.analysisStatus === "CLEAN" ||
+      data.category === "no_waste" ||
+      (data.isSpamFlagged === true && !grade && !wasteCount && data.analysisStatus !== "DIRTY");
+    const category = needsReview ? "no_waste" : "with_waste";
+    const resolvedSeverity = needsReview ? null : grade;
+    const aiReason = needsReview ? REVIEW_REASON : yoloSeverity || hasWasteCount
       ? formatWasteAnalysis(resolvedSeverity ?? null)
       : data.aiReason;
 
@@ -198,12 +194,12 @@ export class ReportCrudService {
           longitude: data.longitude,
           address: resolvedAddress,
           isAnonymous: Boolean(data.isAnonymous || !data.reporterId),
-          isSpam,
-          spamMarkedAt: isSpam ? new Date() : null,
-          spamReason: resolvedSpamReason,
-          ...((hasWasteCount || resolvedSeverity != null || data.aiModel != null || data.aiCategories != null) && {
+          isSpam: false,
+          spamMarkedAt: null,
+          spamReason: null,
+          ...((needsReview || hasWasteCount || resolvedSeverity != null || data.aiModel != null || data.aiCategories != null) && {
             severity: resolvedSeverity ?? null,
-            analysisStatus: yoloSeverity ? (yoloSeverity === "SPAM" ? "CLEAN" : "DIRTY") : (data.analysisStatus as AnalysisStatus) ?? null,
+            analysisStatus: needsReview ? "CLEAN" : yoloSeverity ? "DIRTY" : data.analysisStatus ?? null,
             analysisWasteCount: wasteCount ?? null,
             analyzedAt: new Date(),
           }),
@@ -223,7 +219,7 @@ export class ReportCrudService {
             reportId: created.id,
             newStatus: ReportStatus.PENDING,
             changedById: data.reporterId,
-            notes: "Report submitted",
+            notes: needsReview ? REVIEW_REASON : "Report submitted",
           },
         });
       }
@@ -240,14 +236,14 @@ export class ReportCrudService {
         metadata: {
           category: created.category,
           severity: created.severity,
-          isSpam: created.isSpam,
+          isSpam: created.isSpam, needsReview,
           isAnonymous: created.isAnonymous,
         },
       }, tx);
 
       // ── Same-waste incident deduplication ─────────────────────────────────
-      // Only run for genuine waste reports (not spam / no_waste)
-      if (!isSpam) {
+      // Require an individual admin decision before grouping uncertain photos.
+      if (!needsReview) {
         created.incidentId = await ReportDedupService.assignOrCreateIncident(
           tx, created.id, data.latitude, data.longitude, category as WasteCategory,
           resolvedSeverity ?? null, resolvedAddress ?? undefined,
@@ -275,40 +271,21 @@ export class ReportCrudService {
     }
 
     try {
-      if (isSpam) {
-        await NotificationService.notifyAdmins(
-          "New Spam Report",
-          `A new report flagged as spam has been submitted: "${data.title}"`,
-          report.id,
-          NotificationType.SYSTEM,
-        );
-      } else {
-        await NotificationService.notifyAdmins(
-          "New Waste Report",
-          `A new ${data.category.replace("_", " ").toLowerCase()} report has been submitted: "${data.title}"`,
-          report.id,
-          NotificationType.NEW_REPORT,
-        );
-      }
-
+      await NotificationService.notifyAdmins(
+        needsReview ? "Photo review needed" : "New Waste Report",
+        needsReview ? `Please check the original photos for "${report.title}" before verifying or rejecting it.`
+          : `A new waste report has been submitted: "${report.title}"`,
+        report.id,
+        NotificationType.NEW_REPORT,
+      );
       if (report.reporterId) {
-        if (isSpam) {
-          await NotificationService.create({
-            userId: report.reporterId,
-            title: "Report Marked as Spam",
-            message: `Your report "${report.title}" was flagged as spam (${resolvedSpamReason ?? "No visible waste detected"}).`,
-            type: NotificationType.SYSTEM,
-            reportId: report.id,
-          });
-        } else {
-          await NotificationService.create({
-            userId: report.reporterId,
-            title: "Report Submitted",
-            message: `Your report "${report.title}" has been successfully submitted and is pending verification.`,
-            type: NotificationType.NEW_REPORT,
-            reportId: report.id,
-          });
-        }
+        await NotificationService.create({
+          userId: report.reporterId,
+          title: "Report Submitted",
+          message: `Your report "${report.title}" has been successfully submitted and is pending verification.`,
+          type: NotificationType.NEW_REPORT,
+          reportId: report.id,
+        });
       }
     } catch (error) {
       logger.warn({ event: "report_notification_failed", reportId: report.id }, "Report saved but notification failed");
@@ -490,9 +467,11 @@ export class ReportCrudService {
           ? `Rejected waste report "${report.title}"`
           : `Updated waste report "${report.title}" status to ${status}`;
 
+      const confirmedWaste = status === "VERIFIED" && report.status === "PENDING" &&
+        report.category === "no_waste";
       const updatedReport = await tx.report.update({
         where: { id: reportId },
-        data: { status },
+        data: { status, ...(confirmedWaste && { category: "with_waste" }) },
         include: {
           reporter: { select: { id: true, firstName: true, lastName: true } },
           images: { take: 1 },
@@ -522,7 +501,12 @@ export class ReportCrudService {
         tx,
       );
       const notifications: Awaited<ReturnType<typeof NotificationService.createEntry>>[] = [];
-      if (report.incidentId) {
+      if (confirmedWaste && !report.incidentId) {
+        updatedReport.incidentId = await ReportDedupService.assignOrCreateIncident(
+          tx, reportId, report.latitude, report.longitude, "with_waste", null, report.address ?? undefined,
+        );
+        await ReportDedupService.syncIncidentStatus(updatedReport.incidentId, tx);
+      } else if (report.incidentId) {
         if (report.status === "PENDING" && status === "VERIFIED") {
           const siblings = await ReportDedupService.propagateStatusToSiblings(
             tx, report.incidentId, reportId, changedById,
@@ -588,7 +572,6 @@ export class ReportCrudService {
     endDate?: string;
     search?: string;
   }) {
-    await ReportSpamService.purgeExpiredSpamIfDue();
     const pagination = getPaginationParams({
       page: filters.page,
       limit: filters.limit,
@@ -876,7 +859,6 @@ export class ReportCrudService {
     userId: string,
     filters: { page?: string; limit?: string; status?: ReportStatus },
   ) {
-    await ReportSpamService.purgeExpiredSpamIfDue();
     const pagination = getPaginationParams({
       page: filters.page,
       limit: filters.limit,
@@ -909,7 +891,6 @@ export class ReportCrudService {
     userId: string,
     filters: ReportDateFilter & { page?: string; limit?: string; status?: ReportStatus },
   ) {
-    await ReportSpamService.purgeExpiredSpamIfDue();
     const pagination = getPaginationParams({
       page: filters.page,
       limit: filters.limit,

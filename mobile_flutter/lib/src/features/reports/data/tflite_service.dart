@@ -10,7 +10,7 @@ import "detect_service.dart";
 import "photo_upload.dart";
 import "../domain/report_models.dart";
 
-// ── Custom Marine Debris / Waste Classes (from weights/best.pt - YOLO26-seg) ─
+// Custom marine debris classes from the bundled YOLO26s detector.
 // 0: box_shaped_case, 1: buoy, 2: fishing_net, 3: fragment, 4: other_bottle,
 // 5: other_container, 6: other_fishing_gear, 7: other_string, 8: others,
 // 9: pet_bottle, 10: plastic_bag, 11: rope, 12: styrene_foam.
@@ -55,7 +55,6 @@ const Map<int, String> _cocoIdToWasteCategory = {
   45: "bowl",            // bowl
   40: "glass",           // wine glass
   75: "glass",           // vase
-  33: "metal",           // kite
   73: "paper",           // book
   46: "organic",         // banana
   47: "organic",         // apple
@@ -132,6 +131,53 @@ Float32List prepareWasteInput((Uint8List, bool) photo) {
   return input;
 }
 
+// Flat inputs have no usable scene detail. Preserve the photo for a retry
+// instead of letting an empty model output classify it as spam.
+bool hasWastePhotoDetail(Float32List input, bool interleaved) {
+  const pixels = _inputSize * _inputSize;
+  final stride = interleaved ? 1 : pixels;
+  for (var channel = 0; channel < 3; channel++) {
+    final start = channel * stride;
+    var low = input[start];
+    var high = low;
+    for (var i = 1; i < pixels; i++) {
+      final value = input[start + (interleaved ? i * 3 : i)];
+      if (value < low) low = value;
+      if (value > high) high = value;
+      if (high - low > 2.01 / 255) return true;
+    }
+  }
+  return false;
+}
+
+// Use the same two-pixel luminance differences as web assessPhoto.
+// These are hints only. Neither result should block a submission.
+String? wastePhotoQuality(Float32List input, bool interleaved) {
+  const pixels = _inputSize * _inputSize;
+  double luma(int p) {
+    final i = interleaved ? p * 3 : p;
+    final stride = interleaved ? 1 : pixels;
+    return (77 * input[i] + 150 * input[i + stride] +
+            29 * input[i + 2 * stride]) * 255 / 256;
+  }
+
+  double light = 0, edges = 0;
+  int samples = 0;
+  for (var y = 2; y < _inputSize - 2; y += 4) {
+    for (var x = 2; x < _inputSize - 2; x += 4) {
+      final p = y * _inputSize + x;
+      final center = luma(p);
+      final delta = 4 * center - luma(p - 2) - luma(p + 2) -
+          luma(p - 2 * _inputSize) - luma(p + 2 * _inputSize);
+      light += center;
+      edges += delta * delta;
+      samples++;
+    }
+  }
+  if (light < 42 * samples) return "dark";
+  return edges < 36 * samples ? "soft" : null;
+}
+
 class TFLiteService {
   TFLiteService._();
 
@@ -194,13 +240,16 @@ class TFLiteService {
     await initialize();
     final bytes = await readPhoto(imageFile);
     final input = await compute(prepareWasteInput, (bytes, _isNHWC));
+    if (!hasWastePhotoDetail(input, _isNHWC)) {
+      throw DetectServerException("No visible detail. Retake the photo in better light.");
+    }
     final interpreter = _interpreter!;
     // Avoid nested Dart lists and copying unused segmentation mask outputs.
     interpreter.runInference([input.buffer]);
     final output = Float32List.sublistView(interpreter.getOutputTensor(0).data);
     // Consume this native view synchronously before the next invocation.
     final boxes = _decodeBoxes(output);
-    return _buildDetectResult(_nms(boxes));
+    return _buildDetectResult(_nms(boxes), wastePhotoQuality(input, _isNHWC));
   }
 
   // ── Decode raw YOLO output tensor ─────────────────────────────────────────
@@ -268,9 +317,10 @@ class TFLiteService {
 
   // ── Build DetectResult from NMS-filtered boxes ─────────────────────────────
 
-  DetectResult _buildDetectResult(List<_Box> boxes) {
+  DetectResult _buildDetectResult(List<_Box> boxes, String? quality) {
     if (boxes.isEmpty) {
-      return const DetectResult(
+      return DetectResult(
+        photoQuality: quality,
         hasWaste: false,
         message: "No objects detected in the photo.",
         wasteCount: 0,
@@ -289,7 +339,8 @@ class TFLiteService {
         : boxes.where((b) => _cocoIdToWasteCategory.containsKey(b.classId)).toList();
 
     if (wasteBoxes.isEmpty) {
-      return const DetectResult(
+      return DetectResult(
+        photoQuality: quality,
         hasWaste: false,
         message: "No waste-related objects detected.",
         wasteCount: 0,
@@ -331,14 +382,15 @@ class TFLiteService {
     final message = severity.summary(hasWaste);
 
     return DetectResult(
+      photoQuality: quality,
       hasWaste: hasWaste,
       message: message,
-      wasteCount: wasteCount,
+      wasteCount: hasWaste ? wasteCount : 0,
       severity: severity,
       layer1Passed: true,
-      categories: categories,
-      labels: labels,
-      allLabels: labels,
+      categories: hasWaste ? categories : const [],
+      labels: hasWaste ? labels : const [],
+      allLabels: hasWaste ? labels : const [],
       spamReason: hasWaste ? null : "Photo did not meet the minimum waste severity.",
       reason: message,
     );

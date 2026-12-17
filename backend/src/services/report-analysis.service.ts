@@ -2,28 +2,11 @@ import jwt from "jsonwebtoken";
 import { logger } from "../utils/logger";
 import { ReportDedupService } from "./report-dedup.service";
 import prisma from "../config/database";
-import { WasteCategory, AnalysisStatus } from "@prisma/client";
 import { NotificationService } from "./notification.service";
 import { env } from "../config/env";
 import { requestYolo, YoloRequestError } from "../utils/yolo-client";
-import { formatWasteAnalysis, parseYoloSeverity, severityFromWasteCount } from "../utils/severity";
-
-interface YoloLabel {
-  label: string;
-  count?: number;
-}
-
-interface YoloApiResponse {
-  detail?: string;
-  message?: string;
-  error?: string;
-  severity?: string;
-  waste_count?: number;
-  count?: number;
-  layer1_passed?: boolean;
-  spam_reason?: string;
-  labels?: Array<YoloLabel | string>;
-}
+import { REVIEW_REASON, formatWasteAnalysis, severityFromWasteCount } from "../utils/severity";
+import { parseYoloResult } from "../utils/yolo-result";
 
 function toNonNegativeInt(value: unknown, fallback = 0) {
   if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
@@ -122,35 +105,8 @@ export class ReportAnalysisService {
       process.env.HF_TOKEN,
       signal,
     );
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("YOLO returned an invalid response");
-    }
-    const yoloJson = raw as YoloApiResponse;
-    const severity = parseYoloSeverity(yoloJson.severity);
-    if (!severity) throw new Error("YOLO returned an invalid severity");
-
-    // ── 5. Parse response ───────────────────────────────────────────────────
-    const rawLabels = Array.isArray(yoloJson?.labels) ? yoloJson!.labels : [];
-    const labels: string[] = [];
-    let labelItemTotal = 0;
-    for (const l of rawLabels as Array<YoloLabel | string>) {
-      const name =
-        typeof l === "string"
-          ? l.trim().toLowerCase()
-          : typeof l?.label === "string"
-            ? l.label.trim().toLowerCase()
-            : "";
-      if (!name) continue;
-      labels.push(name);
-      labelItemTotal += typeof l === "object" ? Math.max(1, toNonNegativeInt(l.count, 1)) : 1;
-    }
-
-    const reportedCount = toNonNegativeInt(yoloJson.waste_count ?? yoloJson.count, labelItemTotal);
-    const hasWaste = severity !== "SPAM";
-    const wasteCount = hasWaste ? reportedCount : 0;
-    const layer1Passed: boolean = yoloJson?.layer1_passed !== false;
-    const spamReason: string | null =
-      typeof yoloJson?.spam_reason === "string" ? yoloJson.spam_reason : null;
+    const { severity, hasWaste, wasteCount, categories: labels, layer1Passed, spamReason, message } =
+      parseYoloResult(raw);
 
     const status: "DIRTY" | "CLEAN" = hasWaste ? "DIRTY" : "CLEAN";
 
@@ -167,7 +123,7 @@ export class ReportAnalysisService {
       severity,
       layer1Passed,
       spamReason,
-      reason: typeof yoloJson.message === "string" ? yoloJson.message : null,
+      reason: message,
       model: "yolo",
     };
   }
@@ -180,7 +136,7 @@ export class ReportAnalysisService {
     });
 
     if (!report) throw new Error("Report not found");
-    if (report.spamRestoredAt || report.isDeleted || (report.status && report.status !== "PENDING")) return report;
+    if (report.spamRestoredAt || report.isSpam || report.severity === "SPAM" || report.isDeleted || (report.status && report.status !== "PENDING")) return report;
 
     // If report has already been analyzed (e.g., analyzed on client during submission), skip redundant re-analysis
     if (report.analyzedAt != null && (report.severity != null || report.analysisWasteCount != null)) {
@@ -214,41 +170,30 @@ export class ReportAnalysisService {
       durationMs: Math.round(performance.now() - started) }, "Received report analysis");
     const labels = Array.isArray(analysis.labels) ? analysis.labels : [];
 
-    // Decide category / spam based on analysis result
-    const resolvedSeverity = analysis.severity;
-    const shouldMarkSpam = resolvedSeverity === "SPAM";
-    const newCategory: WasteCategory = shouldMarkSpam ? "no_waste" : "with_waste";
-
-    const spamReason = shouldMarkSpam
-      ? analysis.spamReason ??
-        "No visible waste or pollution detected in the submitted image."
-      : null;
-
+    // A below-threshold photo cannot decide the fate of the submission.
+    const needsReview = analysis.severity === "SPAM";
+    const resolvedSeverity = needsReview ? null : analysis.severity;
+    const reason = needsReview ? REVIEW_REASON : formatWasteAnalysis(resolvedSeverity);
     const now = new Date();
 
     const updated = await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Report" WHERE id = ${reportId} FOR UPDATE`;
       const current = await tx.report.findFirst({
-        where: { id: reportId, status: "PENDING", isDeleted: false, spamRestoredAt: null, updatedAt: report.updatedAt },
+        where: { id: reportId, status: "PENDING", isDeleted: false, isSpam: false, spamRestoredAt: null, updatedAt: report.updatedAt },
       });
       if (!current) return null;
       const saved = await tx.report.update({
         where: { id: reportId },
         data: {
-          category: newCategory,
-          isSpam: shouldMarkSpam,
-          spamMarkedAt: shouldMarkSpam ? now : null,
-          spamReason,
-          analysisStatus:
-            analysis.status === "DIRTY"
-              ? ("DIRTY" as AnalysisStatus)
-              : ("CLEAN" as AnalysisStatus),
+          category: needsReview ? "no_waste" : "with_waste",
+          isSpam: false, spamMarkedAt: null, spamReason: null,
+          analysisStatus: analysis.status,
           analysisWasteCount: analysis.wasteCount ?? null,
           analysisConfidence: null,
           analyzedAt: now,
           severity: resolvedSeverity,
           aiCategories: labels.filter((l: string) => l !== "with_waste" && l !== "no_waste"),
-          aiReason: formatWasteAnalysis(resolvedSeverity),
+          aiReason: reason,
           aiModel: analysis.model,
         },
       });
@@ -257,7 +202,7 @@ export class ReportAnalysisService {
           data: {
             reportId, previousStatus: current.status, newStatus: current.status,
             changedById: current.reporterId,
-            notes: shouldMarkSpam ? "Auto analysis marked as spam" : formatWasteAnalysis(resolvedSeverity),
+            notes: reason,
           },
         });
       }
@@ -271,12 +216,8 @@ export class ReportAnalysisService {
       try {
         await NotificationService.create({
           userId: report.reporterId,
-          title: shouldMarkSpam
-            ? "Report Marked as Spam"
-            : "Report Analysis Completed",
-          message: shouldMarkSpam
-            ? `Your report "${report.title}" was automatically marked as spam by the system.`
-            : formatWasteAnalysis(resolvedSeverity),
+          title: needsReview ? "Report pending review" : "Report Analysis Completed",
+          message: reason,
           type: "SYSTEM",
           reportId,
         });

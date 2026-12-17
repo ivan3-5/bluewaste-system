@@ -11,17 +11,17 @@ export async function OPTIONS() {
 export async function GET() {
   const denied = await adminApiError();
   if (denied) return denied;
-  // These categories intentionally overlap for legacy rows. Compute the five
-  // original predicates against one snapshot without opening five connections.
+  // Pending photo reviews have no confirmed category. Once verified, use
+  // the admin's category even when the original prediction was CLEAN.
   const [stats] = await prisma.$queryRaw<Array<{
     totalReports: bigint; withWasteCount: bigint; noWasteCount: bigint;
     pendingCount: bigint; resolvedCount: bigint;
   }>>`
     SELECT COUNT(*) AS "totalReports",
       COUNT(*) FILTER (WHERE NOT "isSpam" AND category = 'with_waste'
-        AND ("analysisStatus" IS NULL OR "analysisStatus" = 'DIRTY')) AS "withWasteCount",
-      COUNT(*) FILTER (WHERE "isSpam" OR category = 'no_waste'
-        OR "analysisStatus" = 'CLEAN' OR severity = 'SPAM') AS "noWasteCount",
+        AND severity IS DISTINCT FROM 'SPAM') AS "withWasteCount",
+      COUNT(*) FILTER (WHERE "isSpam" OR severity = 'SPAM'
+        OR (category = 'no_waste' AND status <> 'PENDING')) AS "noWasteCount",
       COUNT(*) FILTER (WHERE NOT "isSpam" AND status = 'PENDING') AS "pendingCount",
       COUNT(*) FILTER (WHERE NOT "isSpam" AND status = 'CLEANED') AS "resolvedCount"
     FROM "Report" WHERE NOT "isDeleted"

@@ -222,7 +222,7 @@ export class ReportDedupService {
   static async syncIncidentStatus(incidentId: string, tx: PrismaTx) {
     await tx.$queryRaw`SELECT id FROM "WasteIncident" WHERE id = ${incidentId} FOR UPDATE`;
     const reports = await tx.report.findMany({
-      where: { incidentId, isDeleted: false, isSpam: false },
+      where: { incidentId, isDeleted: false, isSpam: false, category: "with_waste" },
       select: { status: true, severity: true },
     });
     const priority: ReportStatus[] = ["IN_PROGRESS", "CLEANUP_SCHEDULED", "VERIFIED", "PENDING", "CLEANED", "REJECTED"];
@@ -257,7 +257,7 @@ export class ReportDedupService {
     const updated = await tx.report.updateManyAndReturn({
       where: {
         incidentId, id: { not: reportId }, cleanupScheduleId: null,
-        isDeleted: false, isSpam: false, status: "PENDING",
+        isDeleted: false, isSpam: false, status: "PENDING", category: "with_waste",
       },
       data: { status: "VERIFIED" },
       select: { id: true, reporterId: true, title: true },

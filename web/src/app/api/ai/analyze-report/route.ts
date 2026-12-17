@@ -1,9 +1,9 @@
-import { checkUpload, decodeImage, readUploadForm } from "@/lib/upload-guard";
+import { checkUpload, decodeImage, assessPhoto, readUploadForm } from "@/lib/upload-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { createHash } from "crypto";
 import { analyzeImageWithGemini, GeminiError } from "@/lib/ai/gemini";
 import { validateGeminiResult, type GeminiWasteResult } from "@/lib/ai/validator";
-import { analyzeImageWithYolo, YoloRequestError, type YoloAnalysis } from "@/lib/ai/yolo";
+import { analyzeImageWithYolo, yoloCategories, YoloRequestError, type YoloAnalysis } from "@/lib/ai/yolo";
 import { aiSeverityFromWasteCount, dbSeverityToAiLabel, formatWasteAnalysis, parseYoloSeverity, type AiSeverityLabel, type DbSeverity } from "@/lib/severity";
 import prisma from "@/lib/prisma";
 
@@ -150,6 +150,10 @@ export async function POST(request: NextRequest) {
     // ── 4. Read image buffer ──────────────────────────────────────────────
     const imageBuffer = await decodeImage(image, MAX_FILE_SIZE_BYTES);
     if (!imageBuffer) return NextResponse.json({ message: "Invalid image content." }, { status: 400 });
+    const photoQuality = await assessPhoto(imageBuffer);
+    if (photoQuality === "flat") {
+      return jsonError(422, "No visible detail. Retake the photo in better light.");
+    }
     const imageHash = hashBuffer(imageBuffer);
 
     // ── 5. Deduplication check ────────────────────────────────────────────
@@ -177,16 +181,17 @@ export async function POST(request: NextRequest) {
         : normalizeCachedSeverity(cached.severity);
       return NextResponse.json({
         hasWaste,
-        categories: yoloSeverity === "SPAM" ? [] : cached.categories ?? [],
+        categories: yoloSeverity === "SPAM" ? [] : yoloSeverity
+          ? yoloCategories(cached.categories ?? []) : cached.categories ?? [],
         severity: yoloSeverity ?? severityLabel,
         wasteCount: yoloSeverity === "SPAM" ? 0 : Number(cached.wasteCount ?? 0),
         reason: formatWasteAnalysis(hasWaste, severityLabel),
         model: cached.aiModel,
         provider: useGemini ? "gemini" : "yolo",
         reportId: null,
-        status: hasWaste ? "PENDING" : "REJECTED",
+        status: "PENDING", needsReview: !hasWaste, photoQuality,
         cached: true,
-        message: hasWaste ? undefined : formatWasteAnalysis(false, "None"),
+        message: hasWaste ? undefined : "You can submit this photo for administrator review.",
       });
     }
 
@@ -255,8 +260,6 @@ export async function POST(request: NextRequest) {
       modelName = "yolo";
     }
 
-    const isSpam = !aiResult.hasWaste;
-    const reportStatus = isSpam ? "REJECTED" : "PENDING";
 
     // ── 13. Return response ───────────────────────────────────────────────
     return NextResponse.json(
@@ -269,9 +272,9 @@ export async function POST(request: NextRequest) {
         model: modelName,
         provider: useGemini ? "gemini" : "yolo",
         reportId: null,
-        status: reportStatus,
+        status: "PENDING", needsReview: !aiResult.hasWaste, photoQuality,
         imageUrl: null,
-        ...(isSpam && { message: aiResult.reason }),
+        ...(!aiResult.hasWaste && { message: "You can submit this photo for administrator review." }),
       },
       { status: 200 },
     );

@@ -17,7 +17,7 @@ enum WasteSeverity {
   ungraded,
   unknown;
 
-  /// Mobile reports below the Low severity threshold are classified as No Waste.
+  /// The YOLO model treats counts below four as below the reporting threshold.
   static WasteSeverity fromWasteCount(int wasteCount) {
     if (wasteCount >= 26) return WasteSeverity.high;
     if (wasteCount >= 14) return WasteSeverity.moderate;
@@ -109,6 +109,7 @@ class DetectResult {
     this.categories = const [],
     this.labels = const [],
     this.allLabels = const [],
+    this.photoQuality,
     this.spamReason,
     this.reason,
     this.reportId,
@@ -143,6 +144,7 @@ class DetectResult {
 
   /// Human-readable spam reason, if spam-flagged.
   final String? spamReason;
+  final String? photoQuality;
 
   /// Detailed reasoning.
   final String? reason;
@@ -204,14 +206,23 @@ class DetectResult {
               .toInt()
         : 0;
 
+    // A positive Gemini response below four items is ungraded in both web APIs.
+    // Legacy responses without an explicit provider retain the old count rule.
     final severity = isYolo
         ? yoloSeverity
+        : json["provider"] == "gemini" && detectedWaste && wasteCountVal < 4
+        ? WasteSeverity.ungraded
         : WasteSeverity.fromWasteCount(wasteCountVal);
     final hasWaste = severity != WasteSeverity.spam;
     final reasonStr = severity.summary(hasWaste);
 
     return DetectResult(
       hasWaste: hasWaste,
+      photoQuality: switch (json["photoQuality"]) {
+        "dark" => "dark",
+        "soft" => "soft",
+        _ => null,
+      },
       message: reasonStr,
       wasteCount: wasteCountVal,
       severity: severity,
@@ -279,7 +290,7 @@ class DetectService {
   final Dio? _dio;
   final bool _useServer;
 
-  /// Runs on-device YOLOv8n TFLite inference on [imageFile].
+  /// Runs the bundled YOLO model or requests server analysis for [imageFile].
   ///
   /// [latitude], [longitude], [description], and [citizenId] are accepted for
   /// API-surface compatibility but are not used during local inference.
@@ -357,8 +368,10 @@ class DetectService {
         throw DetectServerException("Analysis returned no model identifier.");
       }
       final categories = data["categories"];
+      final count = data["wasteCount"];
       if ((data["provider"] != "gemini" && data["provider"] != "yolo") ||
           data["hasWaste"] is! bool ||
+          count is! int || count < 0 || count > 2147483647 ||
           categories is! List ||
           !categories.every((category) => category is String) ||
           (data["provider"] == "gemini" &&

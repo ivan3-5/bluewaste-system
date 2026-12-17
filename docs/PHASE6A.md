@@ -22,7 +22,9 @@ if ($LASTEXITCODE) { throw 'Local migration failed' }
 npm run test:workflow
 ```
 
-The workflow refuses non-loopback URLs, unexpected database names and existing users or reports. It does not truncate or reset tables. Dispose of the test database separately. The mobile test removes only its own temporary directory. Run the existing `npm run test:postgres` concurrency suite against a separate empty, migrated database using `PHASE2_TEST_URL`.
+The workflow refuses non-loopback URLs, unexpected database names and existing users or reports. It does not truncate or reset tables. Dispose of the test database separately. The launcher removes the temporary queue after both Flutter processes finish. Run the existing `npm run test:postgres` concurrency suite against a separate empty, migrated database using `PHASE2_TEST_URL`.
+
+The [Phase 6B checks](PHASE6B.md) extend this workflow with Flutter process restarts and an optional Chrome session.
 
 The workflow deliberately causes timeouts and a duplicate insertion attempt. Check the final assertions and exit code. Routine Vitest and Flutter runs exercise the classification cases alone unless the workflow launcher supplies the stage and loopback URL.
 
